@@ -18,6 +18,7 @@ const { step2Shield } = require('../middleware/shield');
 const { turnstileConfig, turnstileConfigured, verifyTurnstileToken } = require('../utils/turnstile');
 const { parseOneTimeParams, linkState } = require('../utils/onetime');
 const { newSid, newNonce, newSlug, buildFinalUrl, verifySignedParams, verifyAgainstDoc } = require('../utils/linksign');
+const { createCaptcha, verifyCaptcha } = require('../utils/captcha');
 const { adminConfigured, checkAdminPassword, normalizeShortenerSite, validTargetUrl, resolveShortener } = require('../utils/admin');
 
 const HTML_CACHE = { index: null, final: null };
@@ -213,9 +214,18 @@ router.post('/api/basketball/validate', async (req, res) => {
     }
 });
 
+router.get('/api/captcha', async (req, res) => {
+    const sid = req.query.sid;
+    if (!sid || !verifySignedParams({ sid, hash: req.query.hash, nonce: req.query.nonce, exp: req.query.exp, ot: req.query.ot })) {
+        return res.status(404).json({ error: 'Link not found' });
+    }
+    const { svg, token } = createCaptcha(sid);
+    res.json({ svg, captchaToken: token });
+});
+
 router.post('/api/step2/validate', async (req, res) => {
     try {
-        const { turnstileToken, hash, nonce } = req.body || {};
+        const { turnstileToken, hash, nonce, captchaAnswer, captchaToken } = req.body || {};
         const linkId = (req.body && (req.body.sid || req.body.linkId)) || null;
         if (!linkId) return res.status(400).json({ error: 'Missing link identifier' });
 
@@ -245,6 +255,10 @@ router.post('/api/step2/validate', async (req, res) => {
 
         if (linkState(linkDoc) !== 'ok') {
             return res.status(410).json({ error: 'This verify link has expired or was already used. Please get a new link from the bot.' });
+        }
+
+        if (!verifyCaptcha(linkId, captchaAnswer, captchaToken)) {
+            return res.status(403).json({ error: 'Captcha code wrong. Please try again.' });
         }
 
         const verdict = await verifyTurnstileToken(turnstileToken, req.ip);
@@ -309,7 +323,6 @@ router.all('/api/generate', genLimiter, async (req, res) => {
                 mainLink: `${baseUrl}/?s=${slug}`,
                 step2Link: step2Url,
                 shortenedLink: shortLink,
-                targetUrl,
                 minWaitTime: waitTime,
                 oneTime: oneTimeParams.oneTime,
                 expiresAt: oneTimeParams.expiresAt
@@ -351,7 +364,6 @@ router.all('/api/getlink', genLimiter, async (req, res) => {
                 mainLink: `${baseUrl}/?s=${slug}`,
                 step2Link: step2Url,
                 shortenedLink: shortLink,
-                targetUrl,
                 minWaitTime: waitTime,
                 oneTime: oneTimeParams.oneTime,
                 expiresAt: oneTimeParams.expiresAt
