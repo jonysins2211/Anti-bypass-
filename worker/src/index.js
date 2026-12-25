@@ -1,3 +1,12 @@
+// Movie Loverz Anti-Bypass — Cloudflare Worker, SINGLE FILE.
+// Deploy: paste this whole file into a Cloudflare Worker.
+// D1 binding name must be exactly: DB
+// Secrets / variables to set in Worker Settings:
+//   TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY, LINK_SECRET,
+//   ADMIN_PASSWORD, SHORTENER_SITE, SHORTENER_API_KEY
+// Turnstile widget hostnames must include this Worker's hostname.
+// The links table is created automatically on first use.
+//
 // Movie Loverz Anti-Bypass — Cloudflare Worker edition.
 // Same flow as the Vercel app (bot -> shortener -> final page ->
 // Turnstile + capital captcha -> destination), but the final page
@@ -107,6 +116,17 @@ function htmlPage(body, status = 200) {
     { status, headers: { 'content-type': 'text/html;charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
 }
 
+let schemaReady = false;
+async function ensureSchema(env) {
+  if (schemaReady) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS links (
+    sid TEXT PRIMARY KEY, target_url TEXT NOT NULL, short_link TEXT,
+    nonce TEXT NOT NULL, min_wait INTEGER NOT NULL DEFAULT 10,
+    one_time INTEGER NOT NULL DEFAULT 0, expires_at INTEGER,
+    used_at INTEGER, created_at INTEGER NOT NULL)`).run();
+  schemaReady = true;
+}
+
 async function getLink(env, sid) {
   return env.DB.prepare('SELECT * FROM links WHERE sid = ?').bind(sid).first();
 }
@@ -150,8 +170,47 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     try {
+      if (path !== '/') await ensureSchema(env);
       if (path === '/api/getlink' || path === '/api/generate') return handleGenerate(request, env, url, false);
       if (path === '/api/admin/generate' && request.method === 'POST') return handleGenerate(request, env, url, true);
+      if (path === '/api/admin/unlock' && request.method === 'POST') {
+        if (!env.ADMIN_PASSWORD) return json({ error: 'Admin locked. Set ADMIN_PASSWORD secret.' }, 503);
+        const body = await request.json().catch(() => ({}));
+        if (!timingSafeEqual(String(body.password || ''), env.ADMIN_PASSWORD)) return json({ error: 'Wrong admin password' }, 401);
+        return json({ success: true });
+      }
+      if (path === '/admin') {
+        return htmlPage(`
+          <h2>Admin - Protected Link</h2>
+          <div id="lock">
+            <input id="password" type="password" placeholder="Admin Password" style="text-transform:none">
+            <button id="unlock">Unlock</button>
+          </div>
+          <div id="form" style="display:none">
+            <input id="target" placeholder="Target URL" style="text-transform:none">
+            <input id="site" placeholder="Shortener Site (optional)" style="text-transform:none">
+            <input id="api" placeholder="Shortener API Key (optional)" style="text-transform:none">
+            <button id="create">Create Protected Link</button>
+            <p id="result" style="word-break:break-all"></p>
+          </div>
+          <p id="msg"></p>
+          <script>
+            let pw = '';
+            document.getElementById('unlock').onclick = async () => {
+              pw = document.getElementById('password').value;
+              const r = await fetch('/api/admin/unlock', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({ password: pw }) });
+              if (r.ok) { document.getElementById('lock').style.display = 'none'; document.getElementById('form').style.display = 'block'; }
+              else document.getElementById('msg').textContent = 'Wrong admin password';
+            };
+            document.getElementById('create').onclick = async () => {
+              const r = await fetch('/api/admin/generate', { method: 'POST', headers: {'content-type':'application/json'},
+                body: JSON.stringify({ password: pw, url: document.getElementById('target').value,
+                  site: document.getElementById('site').value || undefined, api: document.getElementById('api').value || undefined }) });
+              const d = await r.json().catch(() => ({}));
+              document.getElementById('result').textContent = (d.data && d.data.shortenedLink) || d.error || 'Failed';
+            };
+          </script>`);
+      }
       if (path === '/') return Response.redirect('https://t.me/Movie_Loverzz', 302);
 
       if (path === '/final.html') {
