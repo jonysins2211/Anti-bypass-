@@ -43,7 +43,7 @@ test('missing link id is a 400', async () => {
     assert.strictEqual(nextCalled, false);
 });
 
-test('step2 validate has no Step 1 requirement, keeps wait + challenge checks', () => {
+test('step2 validate has no Step 1 requirement, keeps wait + Turnstile checks', () => {
     const core = fs.readFileSync(path.join(__dirname, '../routes/core.js'), 'utf8');
     const step2 = core.slice(core.indexOf("router.post('/api/step2/validate'"), core.indexOf('const rateLimit'));
     assert.ok(!step2.includes('Step 1 required'));
@@ -51,6 +51,6 @@ test('step2 validate has no Step 1 requirement, keeps wait + challenge checks', 
     assert.ok(!step2.includes('Session expired'));
     assert.ok(step2.includes('425'));
     assert.ok(step2.includes('minWaitTime'));
-    assert.ok(step2.includes('validateDragPath'));
-    assert.ok(step2.includes('validateBasketballShot'));
+    assert.ok(step2.includes('verifyTurnstileToken'));
+    assert.ok(!step2.includes('validateDragPath'));
 });

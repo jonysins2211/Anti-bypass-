@@ -15,6 +15,7 @@ const { validateDragPath, unpack } = require('../utils/security');
 const { shortenUrl, shortenDynamic } = require('../utils/shortener');
 const { themedError } = require('../utils/renderer');
 const { step2Shield } = require('../middleware/shield');
+const { turnstileConfig, turnstileConfigured, verifyTurnstileToken } = require('../utils/turnstile');
 
 const HTML_CACHE = { index: null, final: null };
 
@@ -97,38 +98,11 @@ router.get('/', async (req, res) => {
 });
 
 router.get('/final.html', step2Shield, async (req, res) => {
-    const linkId = req.query.id;
-    const challengeId = Math.random().toString(36).substring(2, 10);
-    const nonce = crypto.randomBytes(16).toString('hex');
-    const hoopX = Math.random();
-    const hoopY = Math.random();
-    const targetId = Math.floor(Math.random() * 10);
-    const visualGravity = 0.24 + (Math.random() * 0.02);
-    const visualPower = 0.98 + (Math.random() * 0.04);
-
-    const secret = process.env.VOID_SECRET || "blaze_void_shield_2048";
-    const hmac = crypto.createHmac('sha256', secret).update(challengeId).digest('hex');
-    const salt1 = parseInt(hmac.substring(0, 4), 16) / 65535;
-    const salt2 = parseInt(hmac.substring(4, 8), 16) / 65535;
-    const realGravity = visualGravity + ((salt1 < 0.5 ? -1 : 1) * (0.015 + salt1 * 0.01));
-    const realPower = visualPower + ((salt2 < 0.5 ? -1 : 1) * (0.02 + salt2 * 0.02));
-
-    try {
-        await connectDB();
-        const challenge = new BasketballChallenge({
-            challengeId, hoopX, hoopY, targetId, visualGravity, realGravity,
-            visualPower, realPower, nonce, isUsed: false
-        });
-        await challenge.save();
-
-        const initData = Buffer.from(JSON.stringify({
-            cid: challengeId, hx: hoopX, hy: hoopY, tid: targetId, g: visualGravity, p: visualPower, n: nonce
-        })).toString('base64');
-
-        await renderWithSecurity(res, 'final', { G_DATA: initData });
-    } catch (e) {
-        res.status(500).send(themedError('500 Server Error', 'Final stage failed.'));
+    if (!turnstileConfigured()) {
+        return res.status(500).send(themedError('500 Server Error',
+            'Verification is not configured. Set TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY in the server environment variables.'));
     }
+    await renderWithSecurity(res, 'final', { TURNSTILE_SITE_KEY: turnstileConfig().siteKey });
 });
 
 router.post('/api/basketball/init', async (req, res) => {
@@ -223,39 +197,29 @@ router.post('/api/basketball/validate', async (req, res) => {
 
 router.post('/api/step2/validate', async (req, res) => {
     try {
-        const { challengeId, linkId, v } = req.body;
+        const { linkId, turnstileToken } = req.body || {};
+        if (!linkId) return res.status(400).json({ error: 'Missing link identifier' });
+
+        // Fail closed: no keys configured, no destination.
+        if (!turnstileConfigured()) {
+            return res.status(500).json({ error: 'Verification is not configured' });
+        }
+
         await connectDB();
-        const challenge = await BasketballChallenge.findOneAndUpdate(
-            { challengeId, isUsed: false }, { $set: { isUsed: true } }, { new: true }
-        );
-
-        if (!challenge) return res.status(403).json({ error: 'Request expired' });
-
-        const decrypted = unpack(v, linkId, challenge.nonce);
-        if (!decrypted) return res.status(403).json({ error: 'Handshake failed' });
-
-        const { a: angle, p: power, d: dragDuration, dp: dragPath, sw: screenWidth, sh: screenHeight } = decrypted;
-
-        // Direct shortened-link flow: no Step 1 page and no Step 1
-        // session/completion record. Last-step protection is the final
-        // challenge (drag path + shot below), the Referer check on
-        // /final.html, and this minimum wait since link generation, so
-        // a link extracted and opened instantly cannot pass.
         const linkDoc = await Link.findOne({ linkId });
         if (!linkDoc) return res.status(404).json({ error: 'Link not found' });
 
+        // Minimum wait since link generation, so a link extracted and
+        // opened instantly cannot pass.
         const elapsed = (new Date() - linkDoc.createdAt) / 1000;
         const minWait = linkDoc.minWaitTime || 10;
         if (elapsed < minWait) {
             return res.status(425).json({ error: 'Please wait', wait: Math.ceil(minWait - elapsed) });
         }
-        if (!validateDragPath(dragPath, dragDuration)) {
-            return res.status(403).json({ error: 'Abnormal behavior' });
-        }
 
-        const physics = { gravity: challenge.realGravity, powerScale: challenge.realPower };
-        if (!validateBasketballShot(challenge.hoopX, challenge.hoopY, angle, power, screenWidth, screenHeight, physics)) {
-            return res.status(403).json({ error: 'Verification failed' });
+        const verdict = await verifyTurnstileToken(turnstileToken, req.ip);
+        if (!verdict.success) {
+            return res.status(403).json({ error: 'Verification failed. Please try again.' });
         }
 
         res.json({ destination: linkDoc.targetUrl });

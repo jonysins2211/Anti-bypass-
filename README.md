@@ -122,6 +122,8 @@ Ensure the following variables are set in your environment:
 | Variable    | Description                                |
 | :---------- | :----------------------------------------- |
 | `MONGO_URI` | Connection string for your MongoDB cluster |
+| `TURNSTILE_SITE_KEY` | Cloudflare Turnstile site key (final page widget) |
+| `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile secret key (server-side verify) |
 | `PORT`      | Local server port (default: 3000)          |
 | `NODE_ENV`  | Useful for disabling listeners on Vercel   |
 
