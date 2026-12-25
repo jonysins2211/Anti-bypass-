@@ -54,3 +54,10 @@ test('step2 validate has no Step 1 requirement, keeps wait + Turnstile checks', 
     assert.ok(step2.includes('verifyTurnstileToken'));
     assert.ok(!step2.includes('validateDragPath'));
 });
+
+test('root drag completion redirects only to Movie Loverzz channel', () => {
+    const core = fs.readFileSync(path.join(__dirname, '../routes/core.js'), 'utf8');
+    assert.ok(core.includes('let redirect = "https://t.me/Movie_Loverzz";'));
+    assert.ok(!core.includes('Blaze_Updatez'));
+    assert.ok(!core.includes('Bharath_boy'));
+});

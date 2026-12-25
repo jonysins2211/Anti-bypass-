@@ -181,7 +181,7 @@ router.post('/api/basketball/validate', async (req, res) => {
             if (session) linkId = session.activeLinkId;
         }
 
-        let redirect = "https://telegram.me/Blaze_Updatez";
+        let redirect = "https://t.me/Movie_Loverzz";
         if (linkId) {
             const linkDoc = await Link.findOne({ linkId });
             if (linkDoc && linkDoc.shortLink) redirect = linkDoc.shortLink;
