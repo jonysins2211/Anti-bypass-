@@ -55,12 +55,6 @@
         <h1>✓ <span>Final Verification</span></h1>
         <p>Complete the check below to reveal your link.</p>
 
-        <div id="captchaBox" style="margin-bottom:18px">
-            <div id="captchaSvg" style="display:flex;justify-content:center;margin-bottom:10px"></div>
-            <input id="captchaInput" placeholder="Enter code above" autocomplete="off" autocapitalize="characters"
-              style="width:100%;padding:13px;border-radius:12px;border:1px solid rgba(255,255,255,.25);background:rgba(0,0,0,.35);color:#fff;text-align:center;font-size:1.1rem;letter-spacing:3px;text-transform:uppercase">
-            <button id="captchaRefresh" type="button" style="margin-top:8px;background:none;border:none;color:#ffa36b;cursor:pointer">↻ New code</button>
-        </div>
         <div class="turnstile-wrap">
             <div id="turnstileWidget"></div>
         </div>
@@ -82,7 +76,6 @@
         const message = document.getElementById('message');
         let turnstileToken = null;
         let widgetId = null;
-        let captchaToken = null;
 
         function showMessage(text, cls) {
             message.textContent = text;
@@ -117,14 +110,6 @@
             });
         }
 
-        async function loadCaptcha() {
-            try {
-                const r = await fetch('/api/captcha?sid='+encodeURIComponent(linkId)+'&hash='+encodeURIComponent(linkHash)+'&nonce='+encodeURIComponent(linkNonce)+(linkExp?'&exp='+encodeURIComponent(linkExp):'')+(linkOt?'&ot='+encodeURIComponent(linkOt):''));
-                const d = await r.json();
-                if (r.ok) { document.getElementById('captchaSvg').innerHTML = d.svg; captchaToken = d.captchaToken; }
-            } catch(e) {}
-        }
-        document.getElementById('captchaRefresh').addEventListener('click', loadCaptcha);
 
         verifyBtn.addEventListener('click', async function () {
             if (!linkId || !linkHash || !linkNonce) { showMessage('Invalid link.', 'error'); return; }
@@ -135,7 +120,7 @@
                 const response = await fetch('/api/step2/validate', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ linkId, sid: linkId, hash: linkHash, nonce: linkNonce, exp: linkExp, ot: linkOt, turnstileToken, captchaAnswer: document.getElementById('captchaInput').value, captchaToken })
+                    body: JSON.stringify({ linkId, sid: linkId, hash: linkHash, nonce: linkNonce, exp: linkExp, ot: linkOt, turnstileToken })
                 });
                 const data = await response.json();
                 if (response.ok && data.destination) {
@@ -145,7 +130,7 @@
                     showMessage('✓ Verified! Your link is ready.', 'ok');
                 } else if (response.status === 425) {
                     showMessage('Please wait ' + (data.wait || 5) + ' seconds and try again.', 'error');
-                    resetWidget(); loadCaptcha();
+                    resetWidget();
                 } else {
                     showMessage(data.error || 'Verification failed. Try again.', 'error');
                     resetWidget();
@@ -159,7 +144,7 @@
         if (!linkId || !linkHash || !linkNonce) {
             showMessage('Invalid link. Please use a valid verification link.', 'error');
         } else {
-            renderWidget(); loadCaptcha();
+            renderWidget();
         }
     </script>
 </body>
