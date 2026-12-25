@@ -16,6 +16,7 @@ const { shortenUrl, shortenDynamic } = require('../utils/shortener');
 const { themedError } = require('../utils/renderer');
 const { step2Shield } = require('../middleware/shield');
 const { turnstileConfig, turnstileConfigured, verifyTurnstileToken } = require('../utils/turnstile');
+const { parseOneTimeParams, linkState } = require('../utils/onetime');
 const { adminConfigured, checkAdminPassword, normalizeShortenerSite, validTargetUrl, resolveShortener } = require('../utils/admin');
 
 const HTML_CACHE = { index: null, final: null };
@@ -99,6 +100,15 @@ router.get('/', async (req, res) => {
 });
 
 router.get('/final.html', step2Shield, async (req, res) => {
+    try {
+        await connectDB();
+        const linkDoc = await Link.findOne({ linkId: req.query.id });
+        const state = linkState(linkDoc);
+        if (state !== 'ok') {
+            return res.status(410).send(themedError('410 Link Expired',
+                'This verify link has expired or was already used. Please get a new link from the bot.', 410));
+        }
+    } catch (e) { /* DB hiccup: step2 validate still enforces */ }
     if (!turnstileConfigured()) {
         return res.status(500).send(themedError('500 Server Error',
             'Verification is not configured. Set TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY in the server environment variables.'));
@@ -218,9 +228,23 @@ router.post('/api/step2/validate', async (req, res) => {
             return res.status(425).json({ error: 'Please wait', wait: Math.ceil(minWait - elapsed) });
         }
 
+        if (linkState(linkDoc) !== 'ok') {
+            return res.status(410).json({ error: 'This verify link has expired or was already used. Please get a new link from the bot.' });
+        }
+
         const verdict = await verifyTurnstileToken(turnstileToken, req.ip);
         if (!verdict.success) {
             return res.status(403).json({ error: 'Verification failed. Please try again.' });
+        }
+
+        if (linkDoc.oneTime) {
+            // Atomic claim: only the first successful verification wins.
+            const claimed = await Link.findOneAndUpdate(
+                { linkId, oneTime: true, usedAt: null },
+                { $set: { usedAt: new Date() } }, { new: true });
+            if (!claimed) {
+                return res.status(410).json({ error: 'This verify link has expired or was already used. Please get a new link from the bot.' });
+            }
         }
 
         res.json({ destination: linkDoc.targetUrl });
@@ -260,7 +284,8 @@ router.all('/api/generate', genLimiter, async (req, res) => {
         const shortLink = await shortenUrl(step2Url);
         const slug = Math.random().toString(36).substring(2, 14);
 
-        await new Link({ linkId, targetUrl, shortLink, slug, minWaitTime: waitTime }).save();
+        const oneTimeParams = parseOneTimeParams({ ...req.query, ...req.body });
+        await new Link({ linkId, targetUrl, shortLink, slug, minWaitTime: waitTime, ...oneTimeParams, usedAt: null }).save();
         res.json({
             success: true,
             data: {
@@ -269,7 +294,9 @@ router.all('/api/generate', genLimiter, async (req, res) => {
                 step2Link: step2Url,
                 shortenedLink: shortLink,
                 targetUrl,
-                minWaitTime: waitTime
+                minWaitTime: waitTime,
+                oneTime: oneTimeParams.oneTime,
+                expiresAt: oneTimeParams.expiresAt
             }
         });
     } catch (error) {
@@ -298,7 +325,8 @@ router.all('/api/getlink', genLimiter, async (req, res) => {
         const shortLink = await shortenDynamic(step2Url, api, site);
         const slug = Math.random().toString(36).substring(2, 14);
 
-        await new Link({ linkId, targetUrl, shortLink, slug, minWaitTime: waitTime }).save();
+        const oneTimeParams = parseOneTimeParams({ ...req.query, ...req.body });
+        await new Link({ linkId, targetUrl, shortLink, slug, minWaitTime: waitTime, ...oneTimeParams, usedAt: null }).save();
         res.json({
             success: true,
             data: {
@@ -307,7 +335,9 @@ router.all('/api/getlink', genLimiter, async (req, res) => {
                 step2Link: step2Url,
                 shortenedLink: shortLink,
                 targetUrl,
-                minWaitTime: waitTime
+                minWaitTime: waitTime,
+                oneTime: oneTimeParams.oneTime,
+                expiresAt: oneTimeParams.expiresAt
             }
         });
     } catch (error) {
@@ -384,7 +414,8 @@ router.post('/api/admin/generate', adminLimiter, async (req, res) => {
         const shortLink = await shortenDynamic(step2Url, shortener.api, shortener.site);
         const slug = Math.random().toString(36).substring(2, 14);
 
-        await new Link({ linkId, targetUrl: targetUrl.trim(), shortLink, slug, minWaitTime: waitTime }).save();
+        // Admin external links: unlimited, no expiry, never one-time.
+        await new Link({ linkId, targetUrl: targetUrl.trim(), shortLink, slug, minWaitTime: waitTime, oneTime: false, expiresAt: null, usedAt: null }).save();
         res.json({
             success: true,
             data: { linkId, shortenedLink: shortLink, step2Link: step2Url, minWaitTime: waitTime }
