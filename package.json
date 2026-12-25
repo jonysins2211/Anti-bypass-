@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/shield.test.js test/turnstile.test.js test/admin.test.js test/onetime.test.js"
+    "test": "node --test test/shield.test.js test/turnstile.test.js test/admin.test.js test/onetime.test.js test/linksign.test.js"
   },
   "keywords": [],
   "author": "",

@@ -65,7 +65,12 @@
     </div>
 
     <script>
-        const linkId = new URLSearchParams(window.location.search).get('id');
+        const params = new URLSearchParams(window.location.search);
+        const linkId = params.get('sid') || params.get('id');
+        const linkHash = params.get('hash');
+        const linkNonce = params.get('nonce');
+        const linkExp = params.get('exp');
+        const linkOt = params.get('ot');
         const verifyBtn = document.getElementById('verifyBtn');
         const destinationBtn = document.getElementById('destinationBtn');
         const message = document.getElementById('message');
@@ -106,7 +111,7 @@
         }
 
         verifyBtn.addEventListener('click', async function () {
-            if (!linkId) { showMessage('Invalid link.', 'error'); return; }
+            if (!linkId || !linkHash || !linkNonce) { showMessage('Invalid link.', 'error'); return; }
             if (!turnstileToken) { showMessage('Please complete the verification first.', 'error'); return; }
             verifyBtn.disabled = true;
             showMessage('Verifying...', '');
@@ -114,7 +119,7 @@
                 const response = await fetch('/api/step2/validate', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ linkId, turnstileToken })
+                    body: JSON.stringify({ linkId, sid: linkId, hash: linkHash, nonce: linkNonce, exp: linkExp, ot: linkOt, turnstileToken })
                 });
                 const data = await response.json();
                 if (response.ok && data.destination) {
@@ -135,7 +140,7 @@
             }
         });
 
-        if (!linkId) {
+        if (!linkId || !linkHash || !linkNonce) {
             showMessage('Invalid link. Please use a valid verification link.', 'error');
         } else {
             renderWidget();

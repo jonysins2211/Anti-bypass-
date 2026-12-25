@@ -11,6 +11,11 @@ const LinkSchema = new mongoose.Schema({
     oneTime: { type: Boolean, default: false },
     expiresAt: { type: Date, default: null },
     usedAt: { type: Date, default: null },
+    // Signed final link nonce. Required in the final URL and covered
+    // by the HMAC hash. Bot one-time links consume it on first
+    // successful verification; admin links keep it reusable.
+    nonce: { type: String, default: null },
+    nonceConsumedAt: { type: Date, default: null },
     createdAt: { type: Date, default: Date.now }
 });
 

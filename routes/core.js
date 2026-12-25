@@ -17,6 +17,7 @@ const { themedError } = require('../utils/renderer');
 const { step2Shield } = require('../middleware/shield');
 const { turnstileConfig, turnstileConfigured, verifyTurnstileToken } = require('../utils/turnstile');
 const { parseOneTimeParams, linkState } = require('../utils/onetime');
+const { newSid, newNonce, newSlug, buildFinalUrl, verifySignedParams, verifyAgainstDoc } = require('../utils/linksign');
 const { adminConfigured, checkAdminPassword, normalizeShortenerSite, validTargetUrl, resolveShortener } = require('../utils/admin');
 
 const HTML_CACHE = { index: null, final: null };
@@ -100,9 +101,15 @@ router.get('/', async (req, res) => {
 });
 
 router.get('/final.html', step2Shield, async (req, res) => {
+    // Signed link only: missing/invalid hash or nonce is a plain 404,
+    // as if the link does not exist.
+    const sid = req.query.sid || req.query.id;
+    if (!verifySignedParams({ sid, hash: req.query.hash, nonce: req.query.nonce, exp: req.query.exp, ot: req.query.ot })) {
+        return res.status(404).send(themedError('404 Not Found', 'This link does not exist.', 404));
+    }
     try {
         await connectDB();
-        const linkDoc = await Link.findOne({ linkId: req.query.id });
+        const linkDoc = await Link.findOne({ linkId: sid });
         const state = linkState(linkDoc);
         if (state !== 'ok') {
             return res.status(410).send(themedError('410 Link Expired',
@@ -208,7 +215,8 @@ router.post('/api/basketball/validate', async (req, res) => {
 
 router.post('/api/step2/validate', async (req, res) => {
     try {
-        const { linkId, turnstileToken } = req.body || {};
+        const { turnstileToken, hash, nonce } = req.body || {};
+        const linkId = (req.body && (req.body.sid || req.body.linkId)) || null;
         if (!linkId) return res.status(400).json({ error: 'Missing link identifier' });
 
         // Fail closed: no keys configured, no destination.
@@ -219,6 +227,13 @@ router.post('/api/step2/validate', async (req, res) => {
         await connectDB();
         const linkDoc = await Link.findOne({ linkId });
         if (!linkDoc) return res.status(404).json({ error: 'Link not found' });
+
+        // Signed link only: hash must cover the stored nonce/expiry/
+        // oneTime. Forged or unsigned requests get a plain 404 and
+        // never reach the wait/Turnstile checks.
+        if (!verifyAgainstDoc(linkDoc, { hash, nonce })) {
+            return res.status(404).json({ error: 'Link not found' });
+        }
 
         // Minimum wait since link generation, so a link extracted and
         // opened instantly cannot pass.
@@ -240,8 +255,8 @@ router.post('/api/step2/validate', async (req, res) => {
         if (linkDoc.oneTime) {
             // Atomic claim: only the first successful verification wins.
             const claimed = await Link.findOneAndUpdate(
-                { linkId, oneTime: true, usedAt: null },
-                { $set: { usedAt: new Date() } }, { new: true });
+                { linkId, oneTime: true, usedAt: null, nonce },
+                { $set: { usedAt: new Date(), nonceConsumedAt: new Date() } }, { new: true });
             if (!claimed) {
                 return res.status(410).json({ error: 'This verify link has expired or was already used. Please get a new link from the bot.' });
             }
@@ -276,16 +291,17 @@ router.all('/api/generate', genLimiter, async (req, res) => {
 
         if (!targetUrl) return res.status(400).json({ error: 'Missing targetUrl' });
 
-        const linkId = Math.random().toString(36).substring(2, 8);
+        const linkId = newSid();
         const protocol = (req.protocol === 'http' && req.get('host').includes('.vercel.app')) ? 'https' : req.protocol;
         const baseUrl = `${protocol}://${req.get('host')}`;
 
-        const step2Url = `${baseUrl}/final.html?id=${linkId}`;
-        const shortLink = await shortenUrl(step2Url);
-        const slug = Math.random().toString(36).substring(2, 14);
-
         const oneTimeParams = parseOneTimeParams({ ...req.query, ...req.body });
-        await new Link({ linkId, targetUrl, shortLink, slug, minWaitTime: waitTime, ...oneTimeParams, usedAt: null }).save();
+        const nonce = newNonce();
+        const step2Url = buildFinalUrl(baseUrl, { sid: linkId, nonce, expiresAt: oneTimeParams.expiresAt, oneTime: oneTimeParams.oneTime });
+        const shortLink = await shortenUrl(step2Url);
+        const slug = newSlug();
+
+        await new Link({ linkId, targetUrl, shortLink, slug, minWaitTime: waitTime, ...oneTimeParams, usedAt: null, nonce }).save();
         res.json({
             success: true,
             data: {
@@ -317,16 +333,17 @@ router.all('/api/getlink', genLimiter, async (req, res) => {
 
         if (!api || !site || !targetUrl) return res.status(400).json({ error: 'Missing params' });
 
-        const linkId = Math.random().toString(36).substring(2, 8);
+        const linkId = newSid();
         const protocol = (req.protocol === 'http' && req.get('host').includes('.vercel.app')) ? 'https' : req.protocol;
         const baseUrl = `${protocol}://${req.get('host')}`;
 
-        const step2Url = `${baseUrl}/final.html?id=${linkId}`;
-        const shortLink = await shortenDynamic(step2Url, api, site);
-        const slug = Math.random().toString(36).substring(2, 14);
-
         const oneTimeParams = parseOneTimeParams({ ...req.query, ...req.body });
-        await new Link({ linkId, targetUrl, shortLink, slug, minWaitTime: waitTime, ...oneTimeParams, usedAt: null }).save();
+        const nonce = newNonce();
+        const step2Url = buildFinalUrl(baseUrl, { sid: linkId, nonce, expiresAt: oneTimeParams.expiresAt, oneTime: oneTimeParams.oneTime });
+        const shortLink = await shortenDynamic(step2Url, api, site);
+        const slug = newSlug();
+
+        await new Link({ linkId, targetUrl, shortLink, slug, minWaitTime: waitTime, ...oneTimeParams, usedAt: null, nonce }).save();
         res.json({
             success: true,
             data: {
@@ -406,16 +423,18 @@ router.post('/api/admin/generate', adminLimiter, async (req, res) => {
         const waitTime = Math.min(300, Math.max(0, parseInt(req.body.wait) || 10));
 
         await connectDB();
-        const linkId = Math.random().toString(36).substring(2, 8);
+        const linkId = newSid();
         const protocol = (req.protocol === 'http' && req.get('host').includes('.vercel.app')) ? 'https' : req.protocol;
         const baseUrl = `${protocol}://${req.get('host')}`;
 
-        const step2Url = `${baseUrl}/final.html?id=${linkId}`;
+        const nonce = newNonce();
+        const step2Url = buildFinalUrl(baseUrl, { sid: linkId, nonce, expiresAt: null, oneTime: false });
         const shortLink = await shortenDynamic(step2Url, shortener.api, shortener.site);
-        const slug = Math.random().toString(36).substring(2, 14);
+        const slug = newSlug();
 
-        // Admin external links: unlimited, no expiry, never one-time.
-        await new Link({ linkId, targetUrl: targetUrl.trim(), shortLink, slug, minWaitTime: waitTime, oneTime: false, expiresAt: null, usedAt: null }).save();
+        // Admin external links: signed (hash+nonce required) but
+        // unlimited, no expiry, never one-time; nonce stays reusable.
+        await new Link({ linkId, targetUrl: targetUrl.trim(), shortLink, slug, minWaitTime: waitTime, oneTime: false, expiresAt: null, usedAt: null, nonce }).save();
         res.json({
             success: true,
             data: { linkId, shortenedLink: shortLink, step2Link: step2Url, minWaitTime: waitTime }

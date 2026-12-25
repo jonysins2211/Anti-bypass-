@@ -125,6 +125,7 @@ Ensure the following variables are set in your environment:
 | `TURNSTILE_SITE_KEY` | Cloudflare Turnstile site key (final page widget) |
 | `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile secret key (server-side verify) |
 | `ADMIN_PASSWORD` | Password for `/admin` protected-link page (page stays locked if unset) |
+| `LINK_SECRET` | Optional secret for signing final links (hash+nonce); if unset, derived from `ADMIN_PASSWORD`/`TURNSTILE_SECRET_KEY`. Changing it invalidates old final links |
 | `PORT`      | Local server port (default: 3000)          |
 | `NODE_ENV`  | Useful for disabling listeners on Vercel   |
 

@@ -11,7 +11,7 @@ const { themedError } = require('../utils/renderer');
 //   3. the minimum wait time since the link was generated.
 const step2Shield = async (req, res, next) => {
     const referer = req.get('Referer') || '';
-    const linkId = req.query.id;
+    const linkId = req.query.sid || req.query.id;
 
     if (!referer) {
         return res.status(403).send(themedError('403 Forbidden', 'Direct access not allowed. You must complete the shortener.'));
