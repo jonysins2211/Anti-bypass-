@@ -337,6 +337,21 @@ const adminLimiter = rateLimit({
 });
 
 /**
+ * Admin login check. The admin page shows only the password field first;
+ * the options form appears only after this server-side check passes.
+ */
+router.post('/api/admin/login', adminLimiter, (req, res) => {
+    if (!adminConfigured()) {
+        return res.status(503).json({ error: 'Admin page is locked. Set ADMIN_PASSWORD.' });
+    }
+    const { password } = req.body || {};
+    if (!checkAdminPassword(password)) {
+        return res.status(401).json({ error: 'Wrong admin password' });
+    }
+    res.json({ success: true });
+});
+
+/**
  * Admin-only protected link generation. Wraps the final Turnstile page
  * in the admin's own shortener, so an external target gets the same
  * last-step protection as bot verify links. An existing direct

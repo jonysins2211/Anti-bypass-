@@ -34,3 +34,14 @@ test('target URL validation', () => {
     assert.strictEqual(validTargetUrl('not-a-url'), false);
     assert.strictEqual(validTargetUrl(''), false);
 });
+
+test('admin page shows options only after password login', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const html = fs.readFileSync(path.join(__dirname, '../public/admin.html'), 'utf8');
+    const core = fs.readFileSync(path.join(__dirname, '../routes/core.js'), 'utf8');
+    assert.match(html, /#options \{ display:none; \}/);
+    assert.match(html, /\/api\/admin\/login/);
+    assert.ok(html.indexOf('id="loginForm"') < html.indexOf('id="options"'));
+    assert.match(core, /router\.post\('\/api\/admin\/login'/);
+});
