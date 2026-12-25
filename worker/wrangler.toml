@@ -1,0 +1,22 @@
+name = "movie-loverz-anti-bypass"
+main = "src/index.js"
+compatibility_date = "2026-12-25"
+
+# D1 is required (atomic one-time claim). KV is intentionally not used
+# for links: KV is eventually consistent, so a one-time link could be
+# claimed twice. Create it once:
+#   npx wrangler d1 create movie-loverz-anti-bypass
+# then paste the database_id below and run:
+#   npx wrangler d1 execute movie-loverz-anti-bypass --remote --file=schema.sql
+[[d1_databases]]
+binding = "DB"
+database_name = "movie-loverz-anti-bypass"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+# Secrets (never commit values):
+#   npx wrangler secret put TURNSTILE_SITE_KEY
+#   npx wrangler secret put TURNSTILE_SECRET_KEY
+#   npx wrangler secret put LINK_SECRET
+#   npx wrangler secret put ADMIN_PASSWORD
+#   npx wrangler secret put SHORTENER_SITE
+#   npx wrangler secret put SHORTENER_API_KEY
