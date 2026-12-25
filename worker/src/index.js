@@ -76,7 +76,7 @@ export async function createCaptcha(env, sid) {
   const exp = Date.now() + 5 * 60 * 1000;
   const token = `${exp}.${await hmac(secretOf(env), `captcha.${sid}.${code}.${exp}`)}`;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="70"><rect width="100%" height="100%" fill="#111827"/>${[...code].map((c, i) => `<text x="${18 + i * 34}" y="${44 + (i % 2) * 8}" font-size="34" font-family="monospace" font-weight="bold" fill="#fbbf24" transform="rotate(${i % 2 ? 6 : -6} ${18 + i * 34} 40)">${c}</text>`).join('')}<line x1="0" y1="35" x2="220" y2="30" stroke="#374151" stroke-width="2"/></svg>`;
-  return { svg, token };
+  return { svg, token, captchaToken: token };
 }
 export async function verifyCaptcha(env, sid, answer, token) {
   if (!answer || !token) return false;
@@ -236,7 +236,7 @@ export default {
               const r = await fetch('/api/captcha?' + q.toString());
               const d = await r.json();
               document.getElementById('captcha').innerHTML = d.svg || '';
-              captchaToken = d.captchaToken || '';
+              captchaToken = d.captchaToken || d.token || ''; document.getElementById('answer').value='';
             }
             loadCaptcha();
             document.getElementById('refresh').onclick = loadCaptcha;
