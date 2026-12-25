@@ -31,4 +31,17 @@ function validTargetUrl(url) {
     }
 }
 
-module.exports = { adminConfigured, checkAdminPassword, normalizeShortenerSite, validTargetUrl };
+// Shortener site/API: admin page values win when given, otherwise the
+// SHORTENER_SITE / SHORTENER_API_KEY environment defaults are used, so the
+// admin does not have to type them every time.
+function resolveShortener(site, api, env = process.env) {
+    const cleanSite = normalizeShortenerSite(
+        (typeof site === 'string' && site.trim()) ? site : env.SHORTENER_SITE);
+    const cleanApi = (typeof api === 'string' && api.trim())
+        ? api.trim()
+        : (typeof env.SHORTENER_API_KEY === 'string' ? env.SHORTENER_API_KEY.trim() : '');
+    if (!cleanSite || !cleanApi) return null;
+    return { site: cleanSite, api: cleanApi };
+}
+
+module.exports = { adminConfigured, checkAdminPassword, normalizeShortenerSite, validTargetUrl, resolveShortener };

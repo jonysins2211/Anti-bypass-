@@ -16,7 +16,7 @@ const { shortenUrl, shortenDynamic } = require('../utils/shortener');
 const { themedError } = require('../utils/renderer');
 const { step2Shield } = require('../middleware/shield');
 const { turnstileConfig, turnstileConfigured, verifyTurnstileToken } = require('../utils/turnstile');
-const { adminConfigured, checkAdminPassword, normalizeShortenerSite, validTargetUrl } = require('../utils/admin');
+const { adminConfigured, checkAdminPassword, normalizeShortenerSite, validTargetUrl, resolveShortener } = require('../utils/admin');
 
 const HTML_CACHE = { index: null, final: null };
 
@@ -369,9 +369,9 @@ router.post('/api/admin/generate', adminLimiter, async (req, res) => {
         if (!validTargetUrl(targetUrl)) {
             return res.status(400).json({ error: 'Invalid target URL' });
         }
-        const cleanSite = normalizeShortenerSite(site);
-        if (!api || !cleanSite) {
-            return res.status(400).json({ error: 'Missing shortener site or API key' });
+        const shortener = resolveShortener(site, api);
+        if (!shortener) {
+            return res.status(400).json({ error: 'Missing shortener site or API key. Set SHORTENER_SITE and SHORTENER_API_KEY in server vars, or enter them here.' });
         }
         const waitTime = Math.min(300, Math.max(0, parseInt(req.body.wait) || 10));
 
@@ -381,7 +381,7 @@ router.post('/api/admin/generate', adminLimiter, async (req, res) => {
         const baseUrl = `${protocol}://${req.get('host')}`;
 
         const step2Url = `${baseUrl}/final.html?id=${linkId}`;
-        const shortLink = await shortenDynamic(step2Url, api, cleanSite);
+        const shortLink = await shortenDynamic(step2Url, shortener.api, shortener.site);
         const slug = Math.random().toString(36).substring(2, 14);
 
         await new Link({ linkId, targetUrl: targetUrl.trim(), shortLink, slug, minWaitTime: waitTime }).save();

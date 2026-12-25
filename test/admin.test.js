@@ -45,3 +45,14 @@ test('admin page shows options only after password login', () => {
     assert.ok(html.indexOf('id="loginForm"') < html.indexOf('id="options"'));
     assert.match(core, /router\.post\('\/api\/admin\/login'/);
 });
+
+test('shortener defaults from env, page values override', () => {
+    const { resolveShortener } = require('../utils/admin');
+    const env = { SHORTENER_SITE: 'vplink.in', SHORTENER_API_KEY: 'envkey' };
+    assert.deepStrictEqual(resolveShortener('', '', env), { site: 'vplink.in', api: 'envkey' });
+    assert.deepStrictEqual(resolveShortener(undefined, undefined, env), { site: 'vplink.in', api: 'envkey' });
+    assert.deepStrictEqual(resolveShortener('other.in', 'pagekey', env), { site: 'other.in', api: 'pagekey' });
+    assert.deepStrictEqual(resolveShortener('other.in', '', env), { site: 'other.in', api: 'envkey' });
+    assert.strictEqual(resolveShortener('', '', {}), null);
+    assert.strictEqual(resolveShortener('bad site', 'k', {}), null);
+});
