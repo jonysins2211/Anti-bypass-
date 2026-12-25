@@ -1,0 +1,56 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { step2Shield } = require('../middleware/shield');
+
+function mockReqRes({ referer, id }) {
+    const req = {
+        query: id ? { id } : {},
+        ip: '1.2.3.4',
+        get: (name) => (name === 'Referer' ? referer : 'test-agent'),
+    };
+    const res = {
+        statusCode: null,
+        body: null,
+        status(code) { this.statusCode = code; return this; },
+        send(body) { this.body = body; return this; },
+    };
+    return { req, res };
+}
+
+test('direct access without referer is blocked', async () => {
+    const { req, res } = mockReqRes({ referer: '', id: 'abc123' });
+    let nextCalled = false;
+    await step2Shield(req, res, () => { nextCalled = true; });
+    assert.strictEqual(res.statusCode, 403);
+    assert.strictEqual(nextCalled, false);
+});
+
+test('shortener completion (referer present, no Step 1) passes', async () => {
+    const { req, res } = mockReqRes({ referer: 'https://vplink.in/xyz', id: 'abc123' });
+    let nextCalled = false;
+    await step2Shield(req, res, () => { nextCalled = true; });
+    assert.strictEqual(nextCalled, true);
+    assert.strictEqual(res.statusCode, null);
+});
+
+test('missing link id is a 400', async () => {
+    const { req, res } = mockReqRes({ referer: 'https://vplink.in/xyz', id: null });
+    let nextCalled = false;
+    await step2Shield(req, res, () => { nextCalled = true; });
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(nextCalled, false);
+});
+
+test('step2 validate has no Step 1 requirement, keeps wait + challenge checks', () => {
+    const core = fs.readFileSync(path.join(__dirname, '../routes/core.js'), 'utf8');
+    const step2 = core.slice(core.indexOf("router.post('/api/step2/validate'"), core.indexOf('const rateLimit'));
+    assert.ok(!step2.includes('Step 1 required'));
+    assert.ok(!step2.includes('Step1Completion'));
+    assert.ok(!step2.includes('Session expired'));
+    assert.ok(step2.includes('425'));
+    assert.ok(step2.includes('minWaitTime'));
+    assert.ok(step2.includes('validateDragPath'));
+    assert.ok(step2.includes('validateBasketballShot'));
+});

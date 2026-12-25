@@ -236,17 +236,19 @@ router.post('/api/step2/validate', async (req, res) => {
 
         const { a: angle, p: power, d: dragDuration, dp: dragPath, sw: screenWidth, sh: screenHeight } = decrypted;
 
-        const session = await Session.findOne({ ip: req.ip, activeLinkId: linkId }).sort({ createdAt: -1 });
-        if (!session) return res.status(404).json({ error: 'Session expired' });
-
-        const completion = await Step1Completion.findOne({ ip: req.ip, linkId });
-        if (!completion) return res.status(403).json({ error: 'Step 1 required' });
-
-
+        // Direct shortened-link flow: no Step 1 page and no Step 1
+        // session/completion record. Last-step protection is the final
+        // challenge (drag path + shot below), the Referer check on
+        // /final.html, and this minimum wait since link generation, so
+        // a link extracted and opened instantly cannot pass.
         const linkDoc = await Link.findOne({ linkId });
         if (!linkDoc) return res.status(404).json({ error: 'Link not found' });
 
-        if ((new Date() - session.createdAt) / 1000 < (linkDoc.minWaitTime || 10)) return res.status(403).json({ error: 'Abnormal behavior' });
+        const elapsed = (new Date() - linkDoc.createdAt) / 1000;
+        const minWait = linkDoc.minWaitTime || 10;
+        if (elapsed < minWait) {
+            return res.status(425).json({ error: 'Please wait', wait: Math.ceil(minWait - elapsed) });
+        }
         if (!validateDragPath(dragPath, dragDuration)) {
             return res.status(403).json({ error: 'Abnormal behavior' });
         }
@@ -255,10 +257,6 @@ router.post('/api/step2/validate', async (req, res) => {
         if (!validateBasketballShot(challenge.hoopX, challenge.hoopY, angle, power, screenWidth, screenHeight, physics)) {
             return res.status(403).json({ error: 'Verification failed' });
         }
-
-        await Step1Completion.deleteOne({ ip: req.ip, linkId });
-        session.status = 'COMPLETED';
-        await session.save();
 
         res.json({ destination: linkDoc.targetUrl });
     } catch (error) {
