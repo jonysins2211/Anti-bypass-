@@ -16,6 +16,7 @@ const { shortenUrl, shortenDynamic } = require('../utils/shortener');
 const { themedError } = require('../utils/renderer');
 const { step2Shield } = require('../middleware/shield');
 const { turnstileConfig, turnstileConfigured, verifyTurnstileToken } = require('../utils/turnstile');
+const { adminConfigured, checkAdminPassword, normalizeShortenerSite, validTargetUrl } = require('../utils/admin');
 
 const HTML_CACHE = { index: null, final: null };
 
@@ -311,6 +312,70 @@ router.all('/api/getlink', genLimiter, async (req, res) => {
         });
     } catch (error) {
         res.status(500).json({ error: 'GetLink failed' });
+    }
+});
+
+/**
+ * Admin page for creating protected links for external targets.
+ * Locked unless ADMIN_PASSWORD is set in the environment.
+ */
+router.get('/admin', (req, res) => {
+    if (!adminConfigured()) {
+        return res.status(503).send(themedError('503 Locked',
+            'Admin page is locked. Set ADMIN_PASSWORD in the server environment variables.'));
+    }
+    res.sendFile(path.join(__dirname, '../public/admin.html'));
+});
+
+const adminLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: true,
+    statusCode: 429,
+    message: { error: 'Too many requests, please try again later.' }
+});
+
+/**
+ * Admin-only protected link generation. Wraps the final Turnstile page
+ * in the admin's own shortener, so an external target gets the same
+ * last-step protection as bot verify links. An existing direct
+ * shortener link cannot be protected; this creates a new one.
+ */
+router.post('/api/admin/generate', adminLimiter, async (req, res) => {
+    try {
+        if (!adminConfigured()) {
+            return res.status(503).json({ error: 'Admin page is locked. Set ADMIN_PASSWORD.' });
+        }
+        const { password, targetUrl, api, site } = req.body || {};
+        if (!checkAdminPassword(password)) {
+            return res.status(401).json({ error: 'Wrong admin password' });
+        }
+        if (!validTargetUrl(targetUrl)) {
+            return res.status(400).json({ error: 'Invalid target URL' });
+        }
+        const cleanSite = normalizeShortenerSite(site);
+        if (!api || !cleanSite) {
+            return res.status(400).json({ error: 'Missing shortener site or API key' });
+        }
+        const waitTime = Math.min(300, Math.max(0, parseInt(req.body.wait) || 10));
+
+        await connectDB();
+        const linkId = Math.random().toString(36).substring(2, 8);
+        const protocol = (req.protocol === 'http' && req.get('host').includes('.vercel.app')) ? 'https' : req.protocol;
+        const baseUrl = `${protocol}://${req.get('host')}`;
+
+        const step2Url = `${baseUrl}/final.html?id=${linkId}`;
+        const shortLink = await shortenDynamic(step2Url, api, cleanSite);
+        const slug = Math.random().toString(36).substring(2, 14);
+
+        await new Link({ linkId, targetUrl: targetUrl.trim(), shortLink, slug, minWaitTime: waitTime }).save();
+        res.json({
+            success: true,
+            data: { linkId, shortenedLink: shortLink, step2Link: step2Url, minWaitTime: waitTime }
+        });
+    } catch (error) {
+        res.status(500).json({ error: 'Protected link creation failed. Check shortener site/API.' });
     }
 });
 
