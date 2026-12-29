@@ -89,4 +89,8 @@ test('both 403 pages use modern shield UI and hide technical reason code', async
     assert.ok(!toolkit.res.body.includes('(code:'));
     assert.ok(!toolkit.res.body.includes('container-type: inline-size'));
     assert.match(toolkit.res.body, /main\s*\{\s*width:\s*100%/);
+    const imgIdx = toolkit.res.body.indexOf('/forbidden-banner.jpg');
+    const shieldIdx = toolkit.res.body.indexOf('class="shield-icon"');
+    assert.ok(imgIdx !== -1 && imgIdx < shieldIdx);
+    assert.ok(direct.res.body.indexOf('/forbidden-banner.jpg') < direct.res.body.indexOf('class="shield-icon"'));
 });

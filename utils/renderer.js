@@ -157,12 +157,12 @@ const themedForbidden = (title, message, { badge = 'Error 403', hint = '', icon 
         .card {
             position: relative;
             width: 100%;
-            padding: 36px 26px 30px;
+            padding: 22px 22px 28px;
             text-align: center;
             display: flex;
             flex-direction: column;
             align-items: center;
-            gap: 16px;
+            gap: 14px;
             background: var(--surface);
             border: 1px solid var(--border);
             border-radius: 24px;
@@ -182,11 +182,19 @@ const themedForbidden = (title, message, { badge = 'Error 403', hint = '', icon 
             height: 2px;
             background: linear-gradient(90deg var(--in-oklab), transparent, var(--accent-a), var(--accent-b), transparent);
         }
+        .hero-img {
+            width: 100%;
+            height: auto;
+            display: block;
+            border-radius: 16px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+        }
         .shield-icon {
-            width: 68px;
-            height: 68px;
+            width: 56px;
+            height: 56px;
             filter: drop-shadow(0 8px 20px rgba(255, 107, 107, 0.35));
-            margin-bottom: 2px;
+            margin-top: 2px;
         }
         header {
             display: flex;
@@ -257,13 +265,14 @@ const themedForbidden = (title, message, { badge = 'Error 403', hint = '', icon 
             .badge-dot { background: CanvasText; }
         }
         @media (max-width: 360px) {
-            .card { padding: 28px 18px 24px; }
+            .card { padding: 18px 16px 24px; }
         }
     </style>
 </head>
 <body>
     <main>
         <article class="card" role="alert" aria-live="polite">
+            <img class="hero-img" src="/forbidden-banner.jpg" alt="" width="495" height="263">
             ${iconSvg}
             <header>
                 <span class="badge"><span class="badge-dot" aria-hidden="true"></span>${safeBadge}</span>
