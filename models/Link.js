@@ -16,6 +16,9 @@ const LinkSchema = new mongoose.Schema({
     // successful verification; admin links keep it reusable.
     nonce: { type: String, default: null },
     nonceConsumedAt: { type: Date, default: null },
+    entryRequired: { type: Boolean, default: false },
+    failedAttempts: { type: Number, default: 0 },
+    lockedAt: { type: Date, default: null },
     createdAt: { type: Date, default: Date.now }
 });
 

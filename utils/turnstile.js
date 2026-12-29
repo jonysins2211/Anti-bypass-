@@ -38,8 +38,34 @@ async function verifyTurnstileToken(token, remoteIp, options = {}) {
         });
         if (!response || !response.ok) return { success: false, error: 'siteverify_http' };
         const data = await response.json();
-        if (data && data.success === true) return { success: true };
-        return { success: false, error: 'siteverify_rejected', codes: (data && data['error-codes']) || [] };
+        if (!data || data.success !== true) {
+            return { success: false, error: 'siteverify_rejected', codes: (data && data['error-codes']) || [] };
+        }
+
+        const expectedHostname = options.expectedHostname ? String(options.expectedHostname).split(':')[0].toLowerCase() : '';
+        const expectedAction = options.expectedAction ? String(options.expectedAction) : '';
+        const expectedCdata = options.expectedCdata ? String(options.expectedCdata) : '';
+
+        if (expectedHostname) {
+            const actualHost = String(data.hostname || '').toLowerCase();
+            if ((options.strictBinding && !actualHost) || (actualHost && actualHost !== expectedHostname)) {
+                return { success: false, error: 'hostname_mismatch' };
+            }
+        }
+        if (expectedAction) {
+            const actualAction = String(data.action || '');
+            if ((options.strictBinding && !actualAction) || (actualAction && actualAction !== expectedAction)) {
+                return { success: false, error: 'action_mismatch' };
+            }
+        }
+        if (expectedCdata) {
+            const actualCdata = String(data.cdata || '');
+            if ((options.strictBinding && !actualCdata) || (actualCdata && actualCdata !== expectedCdata)) {
+                return { success: false, error: 'cdata_mismatch' };
+            }
+        }
+
+        return { success: true, hostname: data.hostname || null, action: data.action || null };
     } catch (e) {
         return { success: false, error: 'siteverify_network' };
     }

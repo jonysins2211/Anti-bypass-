@@ -9,6 +9,7 @@ const Link = require('../models/Link');
 const Session = require('../models/AccessSession');
 const BasketballChallenge = require('../models/BasketballChallenge');
 const Step1Completion = require('../models/Step1Completion');
+const UsedToken = require('../models/UsedToken');
 
 const { validateBasketballShot } = require('../utils/physics');
 const { validateDragPath, unpack } = require('../utils/security');
@@ -17,10 +18,33 @@ const { themedError } = require('../utils/renderer');
 const { step2Shield } = require('../middleware/shield');
 const { turnstileConfig, turnstileConfigured, verifyTurnstileToken } = require('../utils/turnstile');
 const { parseOneTimeParams, linkState } = require('../utils/onetime');
-const { newSid, newNonce, newSlug, buildFinalUrl, verifySignedParams, verifyAgainstDoc } = require('../utils/linksign');
+const { linkSecret, newSid, newNonce, newSlug, buildFinalUrl, verifySignedParams, verifyAgainstDoc } = require('../utils/linksign');
 const { adminConfigured, checkAdminPassword, normalizeShortenerSite, validTargetUrl, resolveShortener } = require('../utils/admin');
+const {
+    PAGE_SESSION_COOKIE,
+    ENTRY_COOKIE,
+    MAX_FAILED_LINK_ATTEMPTS,
+    parseCookies,
+    botSignalReason,
+    createPageSession,
+    verifyPageSession,
+    createEntryCookie,
+    verifyEntryCookie,
+    verifyPow,
+    validateClientTelemetry,
+    checkGenApiKey,
+    buildCookieHeader,
+    securityHeaders
+} = require('../utils/guard');
 
 const HTML_CACHE = { index: null, final: null };
+
+function applyHtmlHeaders(res, allowTurnstile) {
+    const headers = securityHeaders({ isHtml: true, allowTurnstile });
+    for (const [k, v] of Object.entries(headers)) {
+        res.setHeader(k, v);
+    }
+}
 
 function getCachedHtml(filename) {
     if (HTML_CACHE[filename]) return HTML_CACHE[filename];
@@ -33,14 +57,25 @@ function getCachedHtml(filename) {
     }
 }
 
-async function renderWithSecurity(res, filename, injections) {
+function safeJsonInline(value) {
+    return JSON.stringify(value)
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e')
+        .replace(/&/g, '\\u0026')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+}
+
+async function renderWithSecurity(res, filename, injections, { allowTurnstile = false } = {}) {
     try {
         let html = getCachedHtml(filename);
         if (!html) throw new Error("Template Load Error");
 
+        applyHtmlHeaders(res, allowTurnstile);
+
         let injectionScript = '<script>';
         for (const [key, value] of Object.entries(injections)) {
-            injectionScript += `window.${key}=${JSON.stringify(value)};\n`;
+            injectionScript += `window.${key}=${safeJsonInline(value)};\n`;
         }
         injectionScript += '</script>';
 
@@ -55,29 +90,55 @@ async function renderWithSecurity(res, filename, injections) {
     }
 }
 
-router.get('/', async (req, res) => {
-    const slug = req.query.s || req.query.v;
-    const sessionToken = Math.random().toString(36).substring(2, 15);
-    const challengeId = Math.random().toString(36).substring(2, 10);
-    const nonce = crypto.randomBytes(16).toString('hex');
-
-    const targetId = Math.floor(Math.random() * 10);
-    const hoopX = Math.random();
-    const hoopY = Math.random();
+function derivePhysics(challengeId) {
     const visualGravity = 0.24 + (Math.random() * 0.02);
     const visualPower = 0.98 + (Math.random() * 0.04);
-
-    const secret = process.env.VOID_SECRET || "blaze_void_shield_2048";
+    const secret = process.env.VOID_SECRET || linkSecret();
     const hmac = crypto.createHmac('sha256', secret).update(challengeId).digest('hex');
     const salt1 = parseInt(hmac.substring(0, 4), 16) / 65535;
     const salt2 = parseInt(hmac.substring(4, 8), 16) / 65535;
     const realGravity = visualGravity + ((salt1 < 0.5 ? -1 : 1) * (0.015 + salt1 * 0.01));
     const realPower = visualPower + ((salt2 < 0.5 ? -1 : 1) * (0.02 + salt2 * 0.02));
+    return { visualGravity, visualPower, realGravity, realPower };
+}
+
+function isHttpsRequest(req) {
+    const proto = String(req.get('x-forwarded-proto') || req.protocol || '').toLowerCase();
+    const host = String(req.get('host') || '').toLowerCase();
+    return proto === 'https' || (!host.startsWith('localhost') && !host.startsWith('127.0.0.1') && host.includes('.'));
+}
+
+function sanitizeWaitTime(raw, fallback = 10) {
+    const parsed = parseInt(raw, 10);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(300, Math.max(0, parsed));
+}
+
+function getBaseUrl(req) {
+    const host = req.get('host');
+    const protocol = (req.protocol === 'http' && host && host.includes('.vercel.app')) ? 'https' : req.protocol;
+    return `${protocol}://${host}`;
+}
+
+function shouldIncludeStep2Link() {
+    return process.env.INCLUDE_STEP2_LINK === '1' || process.env.INCLUDE_STEP2_LINK === 'true';
+}
+
+router.get('/', async (req, res) => {
+    const slug = req.query.s || req.query.v;
+    const sessionToken = crypto.randomBytes(16).toString('hex');
+    const challengeId = crypto.randomBytes(12).toString('hex');
+    const nonce = crypto.randomBytes(16).toString('hex');
+
+    const targetId = Math.floor(Math.random() * 10);
+    const hoopX = Math.random();
+    const hoopY = Math.random();
+    const { visualGravity, visualPower, realGravity, realPower } = derivePhysics(challengeId);
 
     try {
         await connectDB();
         let activeLinkId = null;
-        if (slug) {
+        if (slug && typeof slug === 'string') {
             const linkDoc = await Link.findOne({ slug });
             if (linkDoc) activeLinkId = linkDoc.linkId;
         }
@@ -100,6 +161,49 @@ router.get('/', async (req, res) => {
     }
 });
 
+// Entry gate: users open /go/:slug FIRST before the shortener.
+// Sets a signed HttpOnly SameSite=Lax cookie bound to this browser's IP, UA,
+// link sid, and start time (expires in ENTRY_TTL_SEC, default 4 min — kills
+// slow bypass bots like 420s Telegram bots) and 302-redirects to the shortener.
+router.get('/go/:slug', async (req, res) => {
+    const slug = String(req.params.slug || '').trim();
+    if (!/^[a-zA-Z0-9_-]{6,64}$/.test(slug)) {
+        return res.status(404).send(themedError('404 Not Found', 'This link does not exist.', 404));
+    }
+    const botReason = botSignalReason(req, {
+        isNavigation: true,
+        blockWebView: process.env.BLOCK_WEBVIEW_APPS === '1'
+    });
+    if (botReason === 'bot-ua' || botReason === 'bypass-app-webview' || botReason === 'webview-blocked') {
+        return res.status(403).send(themedError('403 Forbidden', 'Bypass tool or automated access blocked.'));
+    }
+    try {
+        await connectDB();
+        const linkDoc = await Link.findOne({ slug });
+        if (!linkDoc || !linkDoc.shortLink) {
+            return res.status(404).send(themedError('404 Not Found', 'This link does not exist.', 404));
+        }
+        if (linkState(linkDoc) !== 'ok') {
+            return res.status(410).send(themedError('410 Link Expired',
+                'This verify link has expired or was already used. Please get a new link from the bot.', 410));
+        }
+        const entry = createEntryCookie({
+            sid: linkDoc.linkId,
+            slug,
+            ip: req.ip,
+            userAgent: req.get('User-Agent') || ''
+        });
+        res.setHeader('Set-Cookie', buildCookieHeader(ENTRY_COOKIE, entry.token, {
+            maxAgeSec: entry.ttlSec,
+            secure: isHttpsRequest(req),
+            sameSite: 'Lax'
+        }));
+        return res.redirect(302, linkDoc.shortLink);
+    } catch (e) {
+        return res.status(503).send(themedError('503 Unavailable', 'Please try again in a moment.', 503));
+    }
+});
+
 router.get('/final.html', step2Shield, async (req, res) => {
     // Signed link only: missing/invalid hash or nonce is a plain 404,
     // as if the link does not exist.
@@ -110,27 +214,71 @@ router.get('/final.html', step2Shield, async (req, res) => {
     try {
         await connectDB();
         const linkDoc = await Link.findOne({ linkId: sid });
-        const state = linkState(linkDoc);
-        if (state !== 'ok') {
+        if (!linkDoc || linkState(linkDoc) !== 'ok') {
             return res.status(410).send(themedError('410 Link Expired',
                 'This verify link has expired or was already used. Please get a new link from the bot.', 410));
         }
-    } catch (e) { /* DB hiccup: step2 validate still enforces */ }
+        const mustHaveEntry = Boolean(linkDoc.entryRequired) || process.env.REQUIRE_ENTRY_COOKIE === '1';
+        if (mustHaveEntry) {
+            const cookies = parseCookies(req.headers.cookie || '');
+            const entryCheck = verifyEntryCookie({
+                token: cookies[ENTRY_COOKIE],
+                sid,
+                ip: req.ip,
+                userAgent: req.get('User-Agent') || ''
+            });
+            if (!entryCheck.ok) {
+                const msg = entryCheck.error === 'entry_too_fast'
+                    ? `Please complete the shortener properly (wait ${entryCheck.wait || 5}s).`
+                    : entryCheck.error === 'entry_expired'
+                        ? 'Shortener session timed out (bypass bot detected). Please reopen the original link and try again.'
+                        : 'Bypass detected: you must open the original link in this same browser and complete the shortener yourself.';
+                return res.status(403).send(themedError('403 Bypass Blocked', msg));
+            }
+        }
+    } catch (e) {
+        return res.status(503).send(themedError('503 Unavailable', 'Please try again in a moment.', 503));
+    }
     if (!turnstileConfigured()) {
         return res.status(500).send(themedError('500 Server Error',
             'Verification is not configured. Set TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY in the server environment variables.'));
     }
-    await renderWithSecurity(res, 'final', { TURNSTILE_SITE_KEY: turnstileConfig().siteKey });
+
+    const pageSession = createPageSession({
+        sid,
+        ip: req.ip,
+        userAgent: req.get('User-Agent') || ''
+    });
+
+    res.setHeader('Set-Cookie', buildCookieHeader(PAGE_SESSION_COOKIE, pageSession.token, {
+        maxAgeSec: 300,
+        secure: isHttpsRequest(req),
+        sameSite: 'Strict'
+    }));
+
+    await renderWithSecurity(res, 'final', {
+        TURNSTILE_SITE_KEY: turnstileConfig().siteKey,
+        PAGE_SESSION_TOKEN: pageSession.token,
+        POW_JTI: pageSession.jti,
+        POW_SALT: pageSession.powSalt,
+        POW_DIFF: pageSession.powDiff
+    }, { allowTurnstile: true });
 });
 
 router.post('/api/basketball/init', async (req, res) => {
     try {
         await connectDB();
-        const { sessionToken, slug: providedSlug, linkId: providedLinkId } = req.body;
+        const { sessionToken, slug: providedSlug } = req.body || {};
 
-        let linkId = providedLinkId;
+        let linkId = null;
+        if (sessionToken && typeof sessionToken === 'string') {
+            const existingSession = await Session.findOne({ token: sessionToken, ip: req.ip });
+            if (existingSession && existingSession.activeLinkId) {
+                linkId = existingSession.activeLinkId;
+            }
+        }
         if (!linkId) {
-            let slug = providedSlug;
+            let slug = (typeof providedSlug === 'string' && providedSlug) ? providedSlug : null;
             if (!slug) {
                 const referer = req.get('Referer') || '';
                 const match = referer.match(/[?&](s|v)=([^&]+)/);
@@ -142,19 +290,11 @@ router.post('/api/basketball/init', async (req, res) => {
             }
         }
 
-        const challengeId = Math.random().toString(36).substring(2, 10);
+        const challengeId = crypto.randomBytes(12).toString('hex');
         const nonce = crypto.randomBytes(16).toString('hex');
         const hoopX = Math.random();
         const hoopY = Math.random();
-        const visualGravity = 0.24 + (Math.random() * 0.02);
-        const visualPower = 0.98 + (Math.random() * 0.04);
-
-        const secret = process.env.VOID_SECRET || "blaze_void_shield_2048";
-        const hmac = crypto.createHmac('sha256', secret).update(challengeId).digest('hex');
-        const salt1 = parseInt(hmac.substring(0, 4), 16) / 65535;
-        const salt2 = parseInt(hmac.substring(4, 8), 16) / 65535;
-        const realGravity = visualGravity + ((salt1 < 0.5 ? -1 : 1) * (0.015 + salt1 * 0.01));
-        const realPower = visualPower + ((salt2 < 0.5 ? -1 : 1) * (0.02 + salt2 * 0.02));
+        const { visualGravity, visualPower, realGravity, realPower } = derivePhysics(challengeId);
 
         const challenge = new BasketballChallenge({
             challengeId, hoopX, hoopY, visualGravity, realGravity,
@@ -171,7 +311,14 @@ router.post('/api/basketball/init', async (req, res) => {
 router.post('/api/basketball/validate', async (req, res) => {
     try {
         await connectDB();
-        const { challengeId, sessionToken, v } = req.body;
+        const { challengeId, sessionToken, v } = req.body || {};
+        if (!challengeId || !sessionToken || !v) {
+            return res.status(403).json({ error: 'Invalid request' });
+        }
+
+        const session = await Session.findOne({ token: sessionToken, ip: req.ip });
+        if (!session) return res.status(403).json({ error: 'Invalid session' });
+
         const challenge = await BasketballChallenge.findOneAndUpdate(
             { challengeId, isUsed: false }, { $set: { isUsed: true } }, { new: true }
         );
@@ -187,21 +334,22 @@ router.post('/api/basketball/validate', async (req, res) => {
             return res.status(403).json({ error: 'Abnormal behavior' });
         }
 
+        const elapsedMs = Date.now() - new Date(challenge.createdAt).getTime();
+        if (elapsedMs < 300) {
+            return res.status(403).json({ error: 'Abnormal speed' });
+        }
+
         const physics = { gravity: challenge.realGravity, powerScale: challenge.realPower };
         if (!validateBasketballShot(challenge.hoopX, challenge.hoopY, angle, power, screenWidth, screenHeight, physics)) {
             return res.json({ success: false, error: 'miss' });
         }
 
-        let linkId = challenge.linkId;
-        if (sessionToken && !linkId) {
-            const session = await Session.findOne({ token: sessionToken, ip: req.ip });
-            if (session) linkId = session.activeLinkId;
-        }
+        const linkId = challenge.linkId || session.activeLinkId || null;
 
         let redirect = "https://t.me/Movie_Loverzz";
         if (linkId) {
             const linkDoc = await Link.findOne({ linkId });
-            if (linkDoc && linkDoc.shortLink) redirect = linkDoc.shortLink;
+            if (linkDoc && linkState(linkDoc) === 'ok' && linkDoc.shortLink) redirect = linkDoc.shortLink;
         }
 
         await Step1Completion.deleteMany({ ip: req.ip, linkId });
@@ -216,7 +364,16 @@ router.post('/api/basketball/validate', async (req, res) => {
 
 router.post('/api/step2/validate', async (req, res) => {
     try {
-        const { turnstileToken, hash, nonce } = req.body || {};
+        const botReason = botSignalReason(req, { requireSameOrigin: true });
+        if (botReason) {
+            return res.status(403).json({ error: 'Automated or cross-origin access denied.' });
+        }
+
+        if (!req.is('application/json')) {
+            return res.status(415).json({ error: 'Unsupported content type' });
+        }
+
+        const { turnstileToken, hash, nonce, pageToken, powNonce, telemetry } = req.body || {};
         const linkId = (req.body && (req.body.sid || req.body.linkId)) || null;
         if (!linkId) return res.status(400).json({ error: 'Missing link identifier' });
 
@@ -236,6 +393,57 @@ router.post('/api/step2/validate', async (req, res) => {
             return res.status(404).json({ error: 'Link not found' });
         }
 
+        if (linkState(linkDoc) !== 'ok') {
+            return res.status(410).json({ error: 'This verify link has expired or was already used. Please get a new link from the bot.' });
+        }
+
+        // Proof of actual /final.html page load: signed HttpOnly cookie + matching
+        // body token + IP/UA/sid binding + minimum dwell time on the page.
+        const cookies = parseCookies(req.headers.cookie || '');
+        const ps = verifyPageSession({
+            cookieToken: cookies[PAGE_SESSION_COOKIE],
+            bodyToken: pageToken,
+            sid: linkId,
+            ip: req.ip,
+            userAgent: req.get('User-Agent') || ''
+        });
+        if (!ps.ok) {
+            if (ps.error === 'too_fast') {
+                return res.status(425).json({ error: 'Please wait', wait: ps.wait || 3 });
+            }
+            return res.status(403).json({ error: 'Session verification failed. Reload the page and try again.' });
+        }
+
+        // Re-verify shortener entry-gate cookie on submission so a stolen/bypassed
+        // final.html session cannot bypass the /go/:slug -> shortener flow.
+        const mustHaveEntry = Boolean(linkDoc.entryRequired) || process.env.REQUIRE_ENTRY_COOKIE === '1';
+        if (mustHaveEntry) {
+            const entryCheck = verifyEntryCookie({
+                token: cookies[ENTRY_COOKIE],
+                sid: linkId,
+                ip: req.ip,
+                userAgent: req.get('User-Agent') || ''
+            });
+            if (!entryCheck.ok) {
+                return res.status(403).json({
+                    error: entryCheck.error === 'entry_expired'
+                        ? 'Shortener session timed out. Open the original link again.'
+                        : 'Bypass detected: open the original link in this browser first.'
+                });
+            }
+        }
+
+        // Client-side SHA-256 Proof-of-Work micro-challenge verification.
+        if (!verifyPow({ sid: linkId, jti: ps.jti, powSalt: ps.powSalt, powDiff: ps.powDiff, powNonce })) {
+            return res.status(403).json({ error: 'Browser challenge failed. Reload and try again.' });
+        }
+
+        // Lightweight browser automation telemetry check.
+        const telCheck = validateClientTelemetry(telemetry);
+        if (!telCheck.ok) {
+            return res.status(403).json({ error: 'Automated browser detected.' });
+        }
+
         // Minimum wait since link generation, so a link extracted and
         // opened instantly cannot pass.
         const elapsed = (new Date() - linkDoc.createdAt) / 1000;
@@ -244,14 +452,43 @@ router.post('/api/step2/validate', async (req, res) => {
             return res.status(425).json({ error: 'Please wait', wait: Math.ceil(minWait - elapsed) });
         }
 
-        if (linkState(linkDoc) !== 'ok') {
-            return res.status(410).json({ error: 'This verify link has expired or was already used. Please get a new link from the bot.' });
+        // Consume page-session JTI atomically so even unlimited admin links cannot
+        // replay a captured page-session + PoW + Turnstile payload.
+        try {
+            await UsedToken.create({ jti: ps.jti, sid: linkId, expiresAt: new Date(ps.exp) });
+        } catch (dupErr) {
+            if (dupErr && dupErr.code === 11000) {
+                return res.status(403).json({ error: 'Verification session already used. Please reload the page.' });
+            }
+            throw dupErr;
         }
 
-
-        const verdict = await verifyTurnstileToken(turnstileToken, req.ip);
+        const expectedHostname = String(req.get('host') || '').split(':')[0].toLowerCase();
+        const verdict = await verifyTurnstileToken(turnstileToken, req.ip, {
+            expectedHostname,
+            expectedAction: 'verify_link',
+            expectedCdata: linkId
+        });
         if (!verdict.success) {
+            // Auto-burn one-time link after repeated failed verification attempts.
+            if (linkDoc.oneTime) {
+                const updated = await Link.findOneAndUpdate(
+                    { linkId, oneTime: true, usedAt: null },
+                    { $inc: { failedAttempts: 1 } },
+                    { new: true }
+                );
+                if (updated && updated.failedAttempts >= MAX_FAILED_LINK_ATTEMPTS) {
+                    await Link.updateOne(
+                        { linkId, oneTime: true, usedAt: null },
+                        { $set: { usedAt: new Date(), lockedAt: new Date() } }
+                    );
+                }
+            }
             return res.status(403).json({ error: 'Verification failed. Please try again.' });
+        }
+
+        if (!validTargetUrl(linkDoc.targetUrl)) {
+            return res.status(400).json({ error: 'Invalid destination URL' });
         }
 
         if (linkDoc.oneTime) {
@@ -280,6 +517,36 @@ const genLimiter = rateLimit({
     message: { error: 'Too many requests, please try again later.' }
 });
 
+const step2Limiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    max: 25,
+    standardHeaders: true,
+    legacyHeaders: true,
+    statusCode: 429,
+    message: { error: 'Too many verification attempts. Please wait a few minutes.' }
+});
+
+const basketballLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    max: 40,
+    standardHeaders: true,
+    legacyHeaders: true,
+    statusCode: 429,
+    message: { error: 'Too many attempts. Please slow down.' }
+});
+
+const adminLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: true,
+    statusCode: 429,
+    message: { error: 'Too many requests, please try again later.' }
+});
+
+router.use('/api/step2/validate', step2Limiter);
+router.use('/api/basketball', basketballLimiter);
+
 /**
  * Generation endpoint for creating standard bypass links.
  * Creates a linked document in the database and returns the required URL paths.
@@ -287,15 +554,18 @@ const genLimiter = rateLimit({
  */
 router.all('/api/generate', genLimiter, async (req, res) => {
     try {
+        if (!checkGenApiKey(req)) {
+            return res.status(401).json({ error: 'Invalid or missing API key' });
+        }
         await connectDB();
         const targetUrl = req.query.url || (req.body && req.body.targetUrl);
-        const waitTime = parseInt(req.query.wait || (req.body && req.body.wait) || 10);
+        const waitTime = sanitizeWaitTime(req.query.wait ?? (req.body && req.body.wait), 10);
 
         if (!targetUrl) return res.status(400).json({ error: 'Missing targetUrl' });
+        if (!validTargetUrl(targetUrl)) return res.status(400).json({ error: 'Invalid target URL' });
 
         const linkId = newSid();
-        const protocol = (req.protocol === 'http' && req.get('host').includes('.vercel.app')) ? 'https' : req.protocol;
-        const baseUrl = `${protocol}://${req.get('host')}`;
+        const baseUrl = getBaseUrl(req);
 
         const oneTimeParams = parseOneTimeParams({ ...req.query, ...req.body });
         const nonce = newNonce();
@@ -303,19 +573,24 @@ router.all('/api/generate', genLimiter, async (req, res) => {
         const shortLink = await shortenUrl(step2Url);
         const slug = newSlug();
 
-        await new Link({ linkId, targetUrl, shortLink, slug, minWaitTime: waitTime, ...oneTimeParams, usedAt: null, nonce }).save();
-        res.json({
-            success: true,
-            data: {
-                linkId,
-                mainLink: `${baseUrl}/?s=${slug}`,
-                step2Link: step2Url,
-                shortenedLink: shortLink,
-                minWaitTime: waitTime,
-                oneTime: oneTimeParams.oneTime,
-                expiresAt: oneTimeParams.expiresAt
-            }
-        });
+        const entryRequired = req.query.entryRequired === '1' || req.query.entryRequired === 'true' ||
+            (req.body && (req.body.entryRequired === true || req.body.entryRequired === 'true')) ||
+            process.env.REQUIRE_ENTRY_COOKIE === '1';
+
+        await new Link({ linkId, targetUrl: targetUrl.trim(), shortLink, slug, minWaitTime: waitTime, ...oneTimeParams, entryRequired, usedAt: null, nonce }).save();
+        const entryLink = `${baseUrl}/go/${slug}`;
+        const data = {
+            linkId,
+            entryLink,
+            mainLink: entryRequired ? entryLink : `${baseUrl}/?s=${slug}`,
+            shortenedLink: shortLink,
+            minWaitTime: waitTime,
+            entryRequired,
+            oneTime: oneTimeParams.oneTime,
+            expiresAt: oneTimeParams.expiresAt
+        };
+        if (shouldIncludeStep2Link()) data.step2Link = step2Url;
+        res.json({ success: true, data });
     } catch (error) {
         res.status(500).json({ error: 'Gen failed' });
     }
@@ -328,35 +603,45 @@ router.all('/api/generate', genLimiter, async (req, res) => {
  */
 router.all('/api/getlink', genLimiter, async (req, res) => {
     try {
+        if (!checkGenApiKey(req)) {
+            return res.status(401).json({ error: 'Invalid or missing API key' });
+        }
         await connectDB();
         const { api, site, url: targetUrl } = { ...req.query, ...req.body };
-        const waitTime = parseInt(req.query.wait || (req.body && req.body.wait) || 10);
+        const waitTime = sanitizeWaitTime(req.query.wait ?? (req.body && req.body.wait), 10);
 
         if (!api || !site || !targetUrl) return res.status(400).json({ error: 'Missing params' });
+        if (!validTargetUrl(targetUrl)) return res.status(400).json({ error: 'Invalid target URL' });
+        const cleanSite = normalizeShortenerSite(site);
+        if (!cleanSite) return res.status(400).json({ error: 'Invalid or disallowed shortener site' });
 
         const linkId = newSid();
-        const protocol = (req.protocol === 'http' && req.get('host').includes('.vercel.app')) ? 'https' : req.protocol;
-        const baseUrl = `${protocol}://${req.get('host')}`;
+        const baseUrl = getBaseUrl(req);
 
         const oneTimeParams = parseOneTimeParams({ ...req.query, ...req.body });
         const nonce = newNonce();
         const step2Url = buildFinalUrl(baseUrl, { sid: linkId, nonce, expiresAt: oneTimeParams.expiresAt, oneTime: oneTimeParams.oneTime });
-        const shortLink = await shortenDynamic(step2Url, api, site);
+        const shortLink = await shortenDynamic(step2Url, api, cleanSite);
         const slug = newSlug();
 
-        await new Link({ linkId, targetUrl, shortLink, slug, minWaitTime: waitTime, ...oneTimeParams, usedAt: null, nonce }).save();
-        res.json({
-            success: true,
-            data: {
-                linkId,
-                mainLink: `${baseUrl}/?s=${slug}`,
-                step2Link: step2Url,
-                shortenedLink: shortLink,
-                minWaitTime: waitTime,
-                oneTime: oneTimeParams.oneTime,
-                expiresAt: oneTimeParams.expiresAt
-            }
-        });
+        const entryRequired = req.query.entryRequired === '1' || req.query.entryRequired === 'true' ||
+            (req.body && (req.body.entryRequired === true || req.body.entryRequired === 'true')) ||
+            process.env.REQUIRE_ENTRY_COOKIE === '1';
+
+        await new Link({ linkId, targetUrl: targetUrl.trim(), shortLink, slug, minWaitTime: waitTime, ...oneTimeParams, entryRequired, usedAt: null, nonce }).save();
+        const entryLink = `${baseUrl}/go/${slug}`;
+        const data = {
+            linkId,
+            entryLink,
+            mainLink: entryRequired ? entryLink : `${baseUrl}/?s=${slug}`,
+            shortenedLink: shortLink,
+            minWaitTime: waitTime,
+            entryRequired,
+            oneTime: oneTimeParams.oneTime,
+            expiresAt: oneTimeParams.expiresAt
+        };
+        if (shouldIncludeStep2Link()) data.step2Link = step2Url;
+        res.json({ success: true, data });
     } catch (error) {
         res.status(500).json({ error: 'GetLink failed' });
     }
@@ -371,16 +656,8 @@ router.get('/admin', (req, res) => {
         return res.status(503).send(themedError('503 Locked',
             'Admin page is locked. Set ADMIN_PASSWORD in the server environment variables.'));
     }
+    applyHtmlHeaders(res, false);
     res.sendFile(path.join(__dirname, '../public/admin.html'));
-});
-
-const adminLimiter = rateLimit({
-    windowMs: 10 * 60 * 1000,
-    max: 20,
-    standardHeaders: true,
-    legacyHeaders: true,
-    statusCode: 429,
-    message: { error: 'Too many requests, please try again later.' }
 });
 
 /**
@@ -420,25 +697,26 @@ router.post('/api/admin/generate', adminLimiter, async (req, res) => {
         if (!shortener) {
             return res.status(400).json({ error: 'Missing shortener site or API key. Set SHORTENER_SITE and SHORTENER_API_KEY in server vars, or enter them here.' });
         }
-        const waitTime = Math.min(300, Math.max(0, parseInt(req.body.wait) || 10));
+        const waitTime = sanitizeWaitTime(req.body.wait, 10);
+        // Default ON for admin links: share entryLink (/go/:slug) so bypass bots fail!
+        const entryRequired = req.body.entryRequired !== false && req.body.entryRequired !== 'false';
 
         await connectDB();
         const linkId = newSid();
-        const protocol = (req.protocol === 'http' && req.get('host').includes('.vercel.app')) ? 'https' : req.protocol;
-        const baseUrl = `${protocol}://${req.get('host')}`;
+        const baseUrl = getBaseUrl(req);
 
         const nonce = newNonce();
         const step2Url = buildFinalUrl(baseUrl, { sid: linkId, nonce, expiresAt: null, oneTime: false });
         const shortLink = await shortenDynamic(step2Url, shortener.api, shortener.site);
         const slug = newSlug();
 
-        // Admin external links: signed (hash+nonce required) but
-        // unlimited, no expiry, never one-time; nonce stays reusable.
-        await new Link({ linkId, targetUrl: targetUrl.trim(), shortLink, slug, minWaitTime: waitTime, oneTime: false, expiresAt: null, usedAt: null, nonce }).save();
-        res.json({
-            success: true,
-            data: { linkId, shortenedLink: shortLink, step2Link: step2Url, minWaitTime: waitTime }
-        });
+        // Admin external links: signed (hash+nonce required) + entry-gate cookie
+        // bound to user browser/IP, unlimited uses, no expiry, never one-time.
+        await new Link({ linkId, targetUrl: targetUrl.trim(), shortLink, slug, minWaitTime: waitTime, entryRequired, oneTime: false, expiresAt: null, usedAt: null, nonce }).save();
+        const entryLink = `${baseUrl}/go/${slug}`;
+        const data = { linkId, entryLink, shortenedLink: shortLink, minWaitTime: waitTime, entryRequired };
+        if (shouldIncludeStep2Link()) data.step2Link = step2Url;
+        res.json({ success: true, data });
     } catch (error) {
         res.status(500).json({ error: 'Protected link creation failed. Check shortener site/API.' });
     }

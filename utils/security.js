@@ -20,7 +20,18 @@ const decodeDest = (str) => Buffer.from(str, 'base64').toString('utf-8');
  */
 const validateDragPath = (dragPath, dragDuration) => {
     if (!dragPath || !Array.isArray(dragPath)) return false;
-    if (dragDuration < 150 || dragPath.length < 8) return false;
+    if (typeof dragDuration !== 'number' || !Number.isFinite(dragDuration) || dragDuration < 150 || dragDuration > 120000) return false;
+    if (dragPath.length < 8 || dragPath.length > 500) return false;
+
+    for (let i = 0; i < dragPath.length; i++) {
+        const pt = dragPath[i];
+        if (!pt || typeof pt.x !== 'number' || typeof pt.y !== 'number' || typeof pt.t !== 'number') return false;
+        if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !Number.isFinite(pt.t)) return false;
+        if (i > 0 && pt.t < dragPath[i - 1].t) return false;
+    }
+
+    const span = dragPath[dragPath.length - 1].t - dragPath[0].t;
+    if (span < 100 || span > dragDuration + 250) return false;
 
     let velocities = [];
     let jerks = [];

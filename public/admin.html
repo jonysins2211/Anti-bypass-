@@ -42,6 +42,10 @@
       <input type="password" id="api" autocomplete="off">
       <label>Wait Seconds (optional)</label>
       <input type="number" id="wait" value="10" min="0" max="300">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+        <input type="checkbox" id="entryRequired" checked style="width:auto;margin:0;">
+        Require Entry Gate (Blocks Bypass Bots &amp; Nicktrick Toolkit)
+      </label>
       <button type="submit" id="btn">Create Protected Link</button>
     </form>
     <div id="result"></div>
@@ -69,7 +73,11 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
     out.textContent = '';
     document.getElementById('options').style.display = 'block';
   } catch (err) {
-    out.innerHTML = '<span class="err">❌ ' + err.message + '</span>';
+    out.textContent = '';
+    const span = document.createElement('span');
+    span.className = 'err';
+    span.textContent = '❌ ' + (err && err.message ? err.message : 'Login failed');
+    out.appendChild(span);
   } finally {
     btn.disabled = false;
   }
@@ -79,6 +87,7 @@ document.getElementById('f').addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = document.getElementById('btn');
   const out = document.getElementById('result');
+  const entryRequired = document.getElementById('entryRequired').checked;
   btn.disabled = true; out.textContent = 'Creating...';
   try {
     const res = await fetch('/api/admin/generate', {
@@ -89,15 +98,45 @@ document.getElementById('f').addEventListener('submit', async (e) => {
         targetUrl: document.getElementById('targetUrl').value,
         site: document.getElementById('site').value,
         api: document.getElementById('api').value,
-        wait: document.getElementById('wait').value
+        wait: document.getElementById('wait').value,
+        entryRequired
       })
     });
     const data = await res.json();
     if (!res.ok || !data.success) throw new Error(data.error || 'Failed');
-    const link = data.data.shortenedLink;
-    out.innerHTML = '✅ Protected link:<br><a href="' + link + '" target="_blank" rel="noopener">' + link + '</a>';
+    const entryLink = String((data.data && data.data.entryLink) || '');
+    const shortLink = String((data.data && data.data.shortenedLink) || '');
+    const shareLink = (entryRequired && entryLink) ? entryLink : shortLink;
+    out.textContent = '';
+    const label = document.createTextNode(entryRequired ? '✅ SHARE THIS Anti-Bypass Link (do NOT share raw shortener):' : '✅ Protected link:');
+    out.appendChild(label);
+    out.appendChild(document.createElement('br'));
+    if (/^https?:\/\//i.test(shareLink)) {
+      const a = document.createElement('a');
+      a.href = shareLink;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = shareLink;
+      out.appendChild(a);
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.textContent = 'Copy Protected Link';
+      copyBtn.style.marginTop = '12px';
+      copyBtn.style.background = '#2a3358';
+      copyBtn.style.color = '#fff';
+      copyBtn.onclick = async () => {
+        try { await navigator.clipboard.writeText(shareLink); copyBtn.textContent = '✓ Copied!'; } catch { copyBtn.textContent = 'Copy failed'; }
+      };
+      out.appendChild(copyBtn);
+    } else {
+      out.appendChild(document.createTextNode(shareLink));
+    }
   } catch (err) {
-    out.innerHTML = '<span class="err">❌ ' + err.message + '</span>';
+    out.textContent = '';
+    const span = document.createElement('span');
+    span.className = 'err';
+    span.textContent = '❌ ' + (err && err.message ? err.message : 'Failed');
+    out.appendChild(span);
   } finally {
     btn.disabled = false;
   }

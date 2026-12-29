@@ -4,6 +4,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="referrer" content="no-referrer">
     <title>Final Verification</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -33,7 +35,12 @@
         h1 { font-family: 'Outfit', sans-serif; font-size: 1.7rem; margin-bottom: 10px; }
         h1 span { background: linear-gradient(90deg,#ff6b6b,#ffa36b); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
         p { color: rgba(255,255,255,0.75); margin-bottom: 24px; line-height: 1.5; }
-        .turnstile-wrap { display: flex; justify-content: center; min-height: 65px; margin-bottom: 24px; }
+        .turnstile-wrap { display: flex; justify-content: center; min-height: 65px; margin-bottom: 20px; }
+        .shield-status {
+            font-size: 0.82rem; color: rgba(255,255,255,0.6); margin-bottom: 18px;
+            display: flex; align-items: center; justify-content: center; gap: 6px;
+        }
+        .shield-status.ready { color: #7dff9a; }
         .btn {
             display: inline-block; width: 100%; padding: 15px 30px;
             font-size: 1.05rem; font-weight: 700; border: none; border-radius: 30px;
@@ -58,9 +65,10 @@
         <div class="turnstile-wrap">
             <div id="turnstileWidget"></div>
         </div>
+        <div class="shield-status" id="shieldStatus">Running browser integrity check...</div>
 
         <button id="verifyBtn" class="btn" disabled>Get My Link →</button>
-        <a id="destinationBtn" class="btn hidden" href="#">Go to Destination →</a>
+        <a id="destinationBtn" class="btn hidden" href="#" rel="noopener noreferrer">Go to Destination →</a>
         <div class="message" id="message"></div>
     </div>
 
@@ -73,19 +81,103 @@
         const linkOt = params.get('ot');
         const verifyBtn = document.getElementById('verifyBtn');
         const destinationBtn = document.getElementById('destinationBtn');
+        const shieldStatus = document.getElementById('shieldStatus');
         const message = document.getElementById('message');
         let turnstileToken = null;
+        let powNonce = null;
+        let powReady = false;
         let widgetId = null;
+        let pointerMoved = false;
+
+        document.addEventListener('pointermove', () => { pointerMoved = true; }, { once: true, passive: true });
+        document.addEventListener('touchstart', () => { pointerMoved = true; }, { once: true, passive: true });
 
         function showMessage(text, cls) {
             message.textContent = text;
             message.className = 'message ' + (cls || '');
         }
 
+        function updateReadyState() {
+            verifyBtn.disabled = !(turnstileToken && powReady);
+        }
+
         function resetWidget() {
             turnstileToken = null;
             verifyBtn.disabled = true;
             if (window.turnstile && widgetId !== null) window.turnstile.reset(widgetId);
+        }
+
+        function hasZeroBits(bytes, bits) {
+            const fullBytes = bits >> 3;
+            for (let i = 0; i < fullBytes; i++) {
+                if (bytes[i] !== 0) return false;
+            }
+            const rem = bits & 7;
+            if (rem > 0) {
+                const mask = (0xff << (8 - rem)) & 0xff;
+                if ((bytes[fullBytes] & mask) !== 0) return false;
+            }
+            return true;
+        }
+
+        async function runPow() {
+            const diff = Number(window.POW_DIFF || 0);
+            if (!diff || diff <= 0) {
+                powNonce = '0';
+                powReady = true;
+                shieldStatus.textContent = 'Browser integrity verified';
+                shieldStatus.classList.add('ready');
+                updateReadyState();
+                return;
+            }
+            if (!window.crypto || !window.crypto.subtle || !window.POW_JTI || !window.POW_SALT) {
+                showMessage('Secure browser context required. Please reload over HTTPS.', 'error');
+                return;
+            }
+            const enc = new TextEncoder();
+            const prefix = `${linkId}:${window.POW_JTI}:${window.POW_SALT}:`;
+            for (let i = 0; i < 5000000; i++) {
+                const candidate = i.toString(16);
+                const digest = new Uint8Array(await window.crypto.subtle.digest('SHA-256', enc.encode(prefix + candidate)));
+                if (hasZeroBits(digest, diff)) {
+                    powNonce = candidate;
+                    powReady = true;
+                    shieldStatus.textContent = 'Browser integrity verified';
+                    shieldStatus.classList.add('ready');
+                    updateReadyState();
+                    return;
+                }
+                if ((i & 255) === 255) await new Promise(r => setTimeout(r, 0));
+            }
+            showMessage('Integrity check timed out. Please refresh.', 'error');
+        }
+
+        function isSafeUrl(url) {
+            try {
+                const u = new URL(url);
+                return u.protocol === 'http:' || u.protocol === 'https:';
+            } catch {
+                return false;
+            }
+        }
+
+        function collectTelemetry(ev) {
+            const headless = Boolean(
+                navigator.webdriver ||
+                window._phantom ||
+                window.__nightmare ||
+                window.callPhantom ||
+                window.__playwright ||
+                window.__puppeteer_evaluation_script__
+            );
+            return {
+                wd: Boolean(navigator.webdriver),
+                hl: headless,
+                tr: ev ? Boolean(ev.isTrusted) : true,
+                pm: pointerMoved,
+                sw: window.screen ? window.screen.width : 0,
+                sh: window.screen ? window.screen.height : 0
+            };
         }
 
         function renderWidget() {
@@ -96,10 +188,12 @@
             if (!window.turnstile) { setTimeout(renderWidget, 200); return; }
             widgetId = window.turnstile.render('#turnstileWidget', {
                 sitekey: window.TURNSTILE_SITE_KEY,
+                action: 'verify_link',
+                cData: linkId,
                 theme: 'dark',
                 callback: function (token) {
                     turnstileToken = token;
-                    verifyBtn.disabled = false;
+                    updateReadyState();
                     showMessage('', '');
                 },
                 'expired-callback': function () { resetWidget(); },
@@ -110,30 +204,47 @@
             });
         }
 
-
-        verifyBtn.addEventListener('click', async function () {
+        verifyBtn.addEventListener('click', async function (ev) {
             if (!linkId || !linkHash || !linkNonce) { showMessage('Invalid link.', 'error'); return; }
+            if (!window.PAGE_SESSION_TOKEN || !powReady) { showMessage('Please wait for browser check to complete.', 'error'); return; }
             if (!turnstileToken) { showMessage('Please complete the verification first.', 'error'); return; }
             verifyBtn.disabled = true;
             showMessage('Verifying...', '');
             try {
                 const response = await fetch('/api/step2/validate', {
                     method: 'POST',
+                    credentials: 'same-origin',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ linkId, sid: linkId, hash: linkHash, nonce: linkNonce, exp: linkExp, ot: linkOt, turnstileToken })
+                    body: JSON.stringify({
+                        linkId,
+                        sid: linkId,
+                        hash: linkHash,
+                        nonce: linkNonce,
+                        exp: linkExp,
+                        ot: linkOt,
+                        pageToken: window.PAGE_SESSION_TOKEN,
+                        powNonce,
+                        telemetry: collectTelemetry(ev),
+                        turnstileToken
+                    })
                 });
                 const data = await response.json();
-                if (response.ok && data.destination) {
+                if (response.ok && data.destination && isSafeUrl(data.destination)) {
                     destinationBtn.href = data.destination;
                     destinationBtn.classList.remove('hidden');
                     verifyBtn.classList.add('hidden');
+                    shieldStatus.classList.add('hidden');
                     showMessage('✓ Verified! Your link is ready.', 'ok');
                 } else if (response.status === 425) {
                     showMessage('Please wait ' + (data.wait || 5) + ' seconds and try again.', 'error');
                     resetWidget();
                 } else {
                     showMessage(data.error || 'Verification failed. Try again.', 'error');
-                    resetWidget();
+                    if (response.status === 403 && /reload|session/i.test(data.error || '')) {
+                        setTimeout(() => location.reload(), 1200);
+                    } else {
+                        resetWidget();
+                    }
                 }
             } catch (err) {
                 showMessage('Connection error. Try again.', 'error');
@@ -144,6 +255,7 @@
         if (!linkId || !linkHash || !linkNonce) {
             showMessage('Invalid link. Please use a valid verification link.', 'error');
         } else {
+            runPow();
             renderWidget();
         }
     </script>

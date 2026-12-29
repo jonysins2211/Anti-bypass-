@@ -4,11 +4,19 @@ const fs = require('fs');
 const path = require('path');
 const { step2Shield } = require('../middleware/shield');
 
-function mockReqRes({ referer, id }) {
+function mockReqRes({ referer, id, userAgent = 'Mozilla/5.0 (Linux; Android 14) Chrome/120 Mobile', secFetchDest = 'document', secFetchMode = 'navigate' }) {
+    const headers = {
+        'referer': referer || '',
+        'user-agent': userAgent,
+        'accept-language': 'en-IN',
+        'host': 'app.vercel.app',
+        'sec-fetch-dest': secFetchDest,
+        'sec-fetch-mode': secFetchMode,
+    };
     const req = {
         query: id ? { id } : {},
         ip: '1.2.3.4',
-        get: (name) => (name === 'Referer' ? referer : 'test-agent'),
+        get: (name) => headers[String(name).toLowerCase()] || '',
     };
     const res = {
         statusCode: null,

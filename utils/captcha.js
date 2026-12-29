@@ -1,6 +1,7 @@
 const crypto = require('crypto');
+const { linkSecret } = require('./linksign');
 const CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-function secret(){return process.env.LINK_SECRET||process.env.ADMIN_PASSWORD||process.env.TURNSTILE_SECRET_KEY||'dev-secret';}
+function secret(){return linkSecret();}
 function makeCode(len=6){let s='';for(let i=0;i<len;i++)s+=CHARS[crypto.randomInt(CHARS.length)];return s;}
 function sign(payload){return crypto.createHmac('sha256',secret()).update(payload).digest('hex');}
 function createCaptcha(sid){
@@ -16,9 +17,10 @@ function verifyCaptcha(sid,answer,token){
   if(!sid||!answer||!token)return false;
   try{
     const [expStr,mac]=Buffer.from(token,'base64url').toString().split('.');
-    const exp=Number(expStr); if(!exp||Date.now()>exp)return false;
+    const exp=Number(expStr); if(!exp||Date.now()>exp||!mac)return false;
     const code=String(answer).trim().toUpperCase();
     const expected=sign(`${sid}.${exp}.${code}`);
+    if(mac.length!==expected.length)return false;
     return crypto.timingSafeEqual(Buffer.from(mac),Buffer.from(expected));
   }catch(e){return false;}
 }

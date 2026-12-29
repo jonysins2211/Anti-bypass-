@@ -126,6 +126,12 @@ Ensure the following variables are set in your environment:
 | `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile secret key (server-side verify) |
 | `ADMIN_PASSWORD` | Password for `/admin` protected-link page (page stays locked if unset) |
 | `LINK_SECRET` | Optional secret for signing final links (hash+nonce); if unset, derived from `ADMIN_PASSWORD`/`TURNSTILE_SECRET_KEY`. Changing it invalidates old final links |
+| `SHORTENER_API_TOKEN` | API token for default shortener (`adrinolinks.in` or `SHORTENER_SITE`) — no hardcoded fallback |
+| `GEN_API_KEY` | Optional API key required on `/api/generate` and `/api/getlink` (`x-api-key` header or `apiKey` param) |
+| `ALLOWED_SHORTENER_DOMAINS` | Optional comma-separated shortener domain allowlist for `Referer` checks on `/final.html` |
+| `POW_DIFFICULTY` | Leading zero bits for invisible SHA-256 browser Proof-of-Work (default: `16`, `0` to disable) |
+| `MIN_DWELL_MS` | Minimum time in ms on `/final.html` before submit is accepted (default: `3000`) |
+| `INCLUDE_STEP2_LINK` | Set `1` only if callers need raw `step2Link` in generate responses (omitted by default to avoid leaks) |
 | `PORT`      | Local server port (default: 3000)          |
 | `NODE_ENV`  | Useful for disabling listeners on Vercel   |
 

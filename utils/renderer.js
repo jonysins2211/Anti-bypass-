@@ -3,13 +3,18 @@
  * Ensures all non-game pages (Errors, Blocks) match the Red Neon theme.
  */
 
-const themedError = (title, message, status = 403) => `
+const { escapeHtml } = require('./guard');
+
+const themedError = (title, message, status = 403) => {
+    const safeTitle = escapeHtml(title);
+    const safeMessage = escapeHtml(message);
+    return `
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>${title}</title>
+    <title>${safeTitle}</title>
     <link rel="icon" type="image/png" href="/favicon.png">
     <link rel="stylesheet" href="/shared.css">
     <style>
@@ -58,12 +63,13 @@ const themedError = (title, message, status = 403) => `
 <body>
     <div class="error-container">
         <div class="error-card">
-            <h2>${title}</h2>
-            <p>${message}</p>
+            <h2>${safeTitle}</h2>
+            <p>${safeMessage}</p>
         </div>
     </div>
 </body>
 </html>
 `;
+};
 
 module.exports = { themedError };

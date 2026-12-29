@@ -1,19 +1,30 @@
 const { themedError } = require('../utils/renderer');
+const { botSignalReason, isAllowedReferer, parseAllowedDomains } = require('../utils/guard');
 
 // Final-page shield for direct shortened links.
 //
-// The user opens the shortened (shortener) link directly, completes the
-// shortener, and lands here. There is no Step 1 page before the
-// shortener anymore, so no Step1Completion record exists. Protection at
-// this last step is:
-//   1. a Referer header (direct/bypassed access to final.html has none),
-//   2. the final challenge validated in /api/step2/validate, and
-//   3. the minimum wait time since the link was generated.
+// Enforces:
+//   1. Bot / headless UA & Fetch Metadata navigation checks
+//   2. Valid http(s) Referer header (not self /final.html; optional domain allowlist
+//      via ALLOWED_SHORTENER_DOMAINS comma-separated env var)
+//   3. Required link identifier
+//   4. Signature + page-session cookie + PoW + dwell time + Turnstile in route handlers
 const step2Shield = async (req, res, next) => {
     const referer = req.get('Referer') || '';
     const linkId = req.query.sid || req.query.id;
+    const host = (typeof req.get === 'function' ? req.get('host') : '') || '';
 
-    if (!referer) {
+    const botReason = botSignalReason(req, {
+        isNavigation: true,
+        blockWebView: process.env.BLOCK_WEBVIEW_APPS === '1'
+    });
+    if (botReason === 'bot-ua' || botReason === 'bad-fetch-dest' || botReason === 'bad-fetch-mode' ||
+        botReason === 'bypass-app-webview' || botReason === 'webview-blocked' || botReason === 'forged-referer') {
+        return res.status(403).send(themedError('403 Forbidden', 'Bypass tool or automated access blocked. Open the original link in a normal browser.'));
+    }
+
+    const allowedDomains = parseAllowedDomains(process.env.ALLOWED_SHORTENER_DOMAINS);
+    if (!referer || !isAllowedReferer(referer, allowedDomains, host)) {
         return res.status(403).send(themedError('403 Forbidden', 'Direct access not allowed. You must complete the shortener.'));
     }
 
