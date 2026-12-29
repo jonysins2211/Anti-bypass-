@@ -363,7 +363,7 @@ function createEntryCookie({ sid, slug, ip, userAgent, now = Date.now(), ttlSec 
     return { token: `${encoded}.${sig}`, ejti, iat: now, exp: payload.exp, ttlSec: ttl };
 }
 
-function verifyEntryCookie({ token, sid, ip, userAgent, now = Date.now(), minEntrySec }, env = process.env) {
+function verifyEntryCookie({ token, sid, ip, userAgent, now = Date.now(), minEntrySec, strictIp = true }, env = process.env) {
     if (!token || typeof token !== 'string') return { ok: false, error: 'missing_entry_cookie' };
     const dot = token.lastIndexOf('.');
     if (dot <= 0) return { ok: false, error: 'malformed_entry_cookie' };
@@ -380,7 +380,7 @@ function verifyEntryCookie({ token, sid, ip, userAgent, now = Date.now(), minEnt
     if (!payload || payload.v !== 1 || !payload.ejti || !payload.sid) return { ok: false, error: 'invalid_entry_fields' };
     if (payload.sid !== sid) return { ok: false, error: 'entry_sid_mismatch' };
     if (!Number.isFinite(payload.exp) || now > payload.exp) return { ok: false, error: 'entry_expired' };
-    if (!timingSafeEqualStr(payload.iph || '', hashBinding(normalizeIp(ip), 'eip', env))) {
+    if (strictIp && !timingSafeEqualStr(payload.iph || '', hashBinding(normalizeIp(ip), 'eip', env))) {
         return { ok: false, error: 'entry_ip_mismatch' };
     }
     if (!timingSafeEqualStr(payload.uah || '', hashBinding(userAgent, 'eua', env))) {

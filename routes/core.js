@@ -14,7 +14,7 @@ const UsedToken = require('../models/UsedToken');
 const { validateBasketballShot } = require('../utils/physics');
 const { validateDragPath, unpack } = require('../utils/security');
 const { shortenUrl, shortenDynamic } = require('../utils/shortener');
-const { themedError } = require('../utils/renderer');
+const { themedError, themedForbidden } = require('../utils/renderer');
 const { step2Shield } = require('../middleware/shield');
 const { turnstileConfig, turnstileConfigured, verifyTurnstileToken } = require('../utils/turnstile');
 const { parseOneTimeParams, linkState } = require('../utils/onetime');
@@ -175,7 +175,15 @@ router.get('/go/:slug', async (req, res) => {
         blockWebView: process.env.BLOCK_WEBVIEW_APPS === '1'
     });
     if (botReason === 'bot-ua' || botReason === 'bypass-app-webview' || botReason === 'webview-blocked') {
-        return res.status(403).send(themedError('403 Forbidden', 'Bypass tool or automated access blocked.'));
+        return res.status(403).send(themedForbidden(
+            '403 Forbidden',
+            'Bypass tool or automated access is blocked. Please open the original link in a normal browser.',
+            {
+                badge: 'Security Shield • 403',
+                hint: 'Tip: Use Chrome or your default mobile browser without link-extractor or bypass apps.',
+                icon: 'shield'
+            }
+        ));
     }
     try {
         await connectDB();
@@ -225,15 +233,29 @@ router.get('/final.html', step2Shield, async (req, res) => {
                 token: cookies[ENTRY_COOKIE],
                 sid,
                 ip: req.ip,
-                userAgent: req.get('User-Agent') || ''
+                userAgent: req.get('User-Agent') || '',
+                strictIp: process.env.STRICT_ENTRY_IP === '1'
             });
             if (!entryCheck.ok) {
+                console.warn('[entry] blocked GET /final.html reason=%s hasCookie=%s sid=%s',
+                    entryCheck.error,
+                    Boolean(cookies[ENTRY_COOKIE]),
+                    String(sid || '').slice(0, 8));
                 const msg = entryCheck.error === 'entry_too_fast'
                     ? `Please complete the shortener properly (wait ${entryCheck.wait || 5}s).`
                     : entryCheck.error === 'entry_expired'
                         ? 'Shortener session timed out (bypass bot detected). Please reopen the original link and try again.'
                         : 'Bypass detected: you must open the original link in this same browser and complete the shortener yourself.';
-                return res.status(403).send(themedError('403 Bypass Blocked', msg));
+                const hint = entryCheck.error === 'entry_too_fast'
+                    ? 'Wait for the shortener timer to finish completely before returning.'
+                    : entryCheck.error === 'entry_expired'
+                        ? 'Reopen the original /go/ link and finish the shortener within 4 minutes.'
+                        : 'Tip: Open the original /go/ link and complete the shortener in this same browser without switching apps.';
+                return res.status(403).send(themedForbidden('403 Bypass Blocked', msg, {
+                    badge: 'Security Shield • 403',
+                    hint,
+                    icon: 'shield'
+                }));
             }
         }
     } catch (e) {
@@ -422,9 +444,14 @@ router.post('/api/step2/validate', async (req, res) => {
                 token: cookies[ENTRY_COOKIE],
                 sid: linkId,
                 ip: req.ip,
-                userAgent: req.get('User-Agent') || ''
+                userAgent: req.get('User-Agent') || '',
+                strictIp: process.env.STRICT_ENTRY_IP === '1'
             });
             if (!entryCheck.ok) {
+                console.warn('[entry] blocked POST /api/step2/validate reason=%s hasCookie=%s sid=%s',
+                    entryCheck.error,
+                    Boolean(cookies[ENTRY_COOKIE]),
+                    String(linkId || '').slice(0, 8));
                 return res.status(403).json({
                     error: entryCheck.error === 'entry_expired'
                         ? 'Shortener session timed out. Open the original link again.'

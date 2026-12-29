@@ -181,8 +181,10 @@ test('entry gate cookie blocks missing cookie, 420s bypass bot, instant bypass, 
     assert.strictEqual(verifyEntryCookie({ token: entry.token, sid: 'sid-1', ip: '103.1.2.3', userAgent: 'Mozilla/5.0 Chrome/120 Mobile', now: now + 2_000, minEntrySec: 8 }, ENV).error, 'entry_too_fast');
     // Slow bypass bot (420s > 240s TTL)
     assert.strictEqual(verifyEntryCookie({ token: entry.token, sid: 'sid-1', ip: '103.1.2.3', userAgent: 'Mozilla/5.0 Chrome/120 Mobile', now: now + 420_000, minEntrySec: 8 }, ENV).error, 'entry_expired');
-    // Bypass bot solved on different IP
+    // Bypass bot solved on different IP (strict mode blocks)
     assert.strictEqual(verifyEntryCookie({ token: entry.token, sid: 'sid-1', ip: '185.9.9.9', userAgent: 'Mozilla/5.0 Chrome/120 Mobile', now: now + 45_000, minEntrySec: 8 }, ENV).error, 'entry_ip_mismatch');
+    // Mobile 5G/hotspot IP rotation allowed when strictIp is false (cookie + UA + sid + timer still enforced)
+    assert.strictEqual(verifyEntryCookie({ token: entry.token, sid: 'sid-1', ip: '185.9.9.9', userAgent: 'Mozilla/5.0 Chrome/120 Mobile', now: now + 45_000, minEntrySec: 8, strictIp: false }, ENV).ok, true);
     // Opened in different browser / toolkit WebView UA
     assert.strictEqual(verifyEntryCookie({ token: entry.token, sid: 'sid-1', ip: '103.1.2.3', userAgent: 'OtherBrowser/1.0', now: now + 45_000, minEntrySec: 8 }, ENV).error, 'entry_ua_mismatch');
     // Legitimate human finishing shortener in 45s in the same browser

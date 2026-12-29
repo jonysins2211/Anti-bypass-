@@ -234,7 +234,7 @@ export async function createEntryCookie(env, { sid, slug, ip, userAgent, now = D
   const sig = await hmac(secretOf(env), `entry:${encoded}`);
   return { token: `${encoded}.${sig}`, ejti, iat: now, exp: payload.exp, ttlSec: ttl };
 }
-export async function verifyEntryCookie(env, { token, sid, ip, userAgent, now = Date.now(), minEntrySec }) {
+export async function verifyEntryCookie(env, { token, sid, ip, userAgent, now = Date.now(), minEntrySec, strictIp = true }) {
   if (!token || typeof token !== 'string') return { ok: false, error: 'missing_entry_cookie' };
   const dot = token.lastIndexOf('.');
   if (dot <= 0) return { ok: false, error: 'malformed_entry_cookie' };
@@ -245,7 +245,7 @@ export async function verifyEntryCookie(env, { token, sid, ip, userAgent, now = 
   try { payload = JSON.parse(base64UrlDecode(encoded)); } catch { return { ok: false, error: 'invalid_entry_payload' }; }
   if (!payload || payload.v !== 1 || !payload.ejti || payload.sid !== sid) return { ok: false, error: 'entry_sid_mismatch' };
   if (!Number.isFinite(payload.exp) || now > payload.exp) return { ok: false, error: 'entry_expired' };
-  if (!timingSafeEqual(payload.iph || '', await bindHash(env, normalizeIp(ip), 'eip'))) return { ok: false, error: 'entry_ip_mismatch' };
+  if (strictIp && !timingSafeEqual(payload.iph || '', await bindHash(env, normalizeIp(ip), 'eip'))) return { ok: false, error: 'entry_ip_mismatch' };
   if (!timingSafeEqual(payload.uah || '', await bindHash(env, userAgent, 'eua'))) return { ok: false, error: 'entry_ua_mismatch' };
   const minSec = Number.isFinite(minEntrySec) ? minEntrySec : getMinEntrySec(env);
   const elapsedSec = (now - (payload.iat || 0)) / 1000;
@@ -598,7 +598,7 @@ export default {
         const ua = request.headers.get('user-agent') || '';
         if (row.entry_required || env.REQUIRE_ENTRY_COOKIE === '1') {
           const cookies = parseCookies(request.headers.get('cookie') || '');
-          const ec = await verifyEntryCookie(env, { token: cookies[ENTRY_COOKIE], sid, ip, userAgent: ua });
+          const ec = await verifyEntryCookie(env, { token: cookies[ENTRY_COOKIE], sid, ip, userAgent: ua, strictIp: env.STRICT_ENTRY_IP === '1' });
           if (!ec.ok) {
             const msg = ec.error === 'entry_too_fast'
               ? `Please complete the shortener properly (wait ${ec.wait || 5}s).`
@@ -747,7 +747,8 @@ export default {
             token: cookies[ENTRY_COOKIE],
             sid,
             ip,
-            userAgent: request.headers.get('user-agent') || ''
+            userAgent: request.headers.get('user-agent') || '',
+            strictIp: env.STRICT_ENTRY_IP === '1'
           });
           if (!ec.ok) {
             return json({
