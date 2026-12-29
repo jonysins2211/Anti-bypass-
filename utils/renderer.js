@@ -128,27 +128,35 @@ const themedForbidden = (title, message, { badge = 'Error 403', hint = '', icon 
             :root { --in-oklab: in oklab; }
         }
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        html, body { height: 100%; }
-        body {
-            font-family: 'Inter', system-ui, -apple-system, sans-serif;
-            min-height: 100dvh;
-            display: grid;
-            place-items: center;
-            padding: 20px;
-            color: var(--text-main);
+        html {
+            min-height: 100%;
             background-color: #0b0d1f;
             background-image:
                 radial-gradient(circle at 50% 0%, rgba(255, 107, 107, 0.16), transparent 48%),
                 radial-gradient(circle, rgba(255, 255, 255, 0.05) 1px, transparent 1.5px),
                 radial-gradient(circle at center, #1b1e44 0%, #0b0d1f 75%);
             background-size: 100% 100%, 28px 28px, 100% 100%;
+            background-repeat: no-repeat, repeat, no-repeat;
+        }
+        body {
+            font-family: 'Inter', system-ui, -apple-system, sans-serif;
+            min-height: 100vh;
+            min-height: 100dvh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            color: var(--text-main);
+            background: transparent;
             -webkit-font-smoothing: antialiased;
         }
-        .card {
-            container-type: inline-size;
-            position: relative;
+        main {
             width: 100%;
             max-width: 420px;
+        }
+        .card {
+            position: relative;
+            width: 100%;
             padding: 36px 26px 30px;
             text-align: center;
             display: flex;

@@ -87,4 +87,6 @@ test('both 403 pages use modern shield UI and hide technical reason code', async
     assert.match(toolkit.res.body, /<svg[^>]*shield-icon/);
     assert.ok(!toolkit.res.body.includes('bypass-app-webview'));
     assert.ok(!toolkit.res.body.includes('(code:'));
+    assert.ok(!toolkit.res.body.includes('container-type: inline-size'));
+    assert.match(toolkit.res.body, /main\s*\{\s*width:\s*100%/);
 });
