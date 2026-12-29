@@ -104,5 +104,6 @@ test('worker entry gate blocks 420s bypass bot, IP mismatch, toolkit WebView, an
   assert.equal((await verifyEntryCookie(env, { token: entry.token, sid: 's1', ip: '1.2.3.4', userAgent: 'UA', now: now + 30_000, minEntrySec: 8 })).ok, true);
 
   assert.equal(botVerdict(req('/final.html', { headers: { 'x-requested-with': 'com.nicktrick.toolkit' } })), 'bypass-app-webview');
-  assert.equal(botVerdict(req('/final.html', { headers: { 'sec-fetch-site': 'none', 'referer': 'https://vplink.in/V3Uo' } }), env, { isNavigation: true }), 'forged-referer');
+  assert.equal(botVerdict(req('/final.html', { headers: { 'sec-fetch-site': 'none', 'referer': 'https://vplink.in/V3Uo' } }), env, { isNavigation: true }), null);
+  assert.equal(botVerdict(req('/final.html', { headers: { 'sec-fetch-site': 'none', 'referer': 'https://vplink.in/V3Uo' } }), { ...env, STRICT_FETCH_SITE: '1' }, { isNavigation: true }), 'forged-referer');
 });

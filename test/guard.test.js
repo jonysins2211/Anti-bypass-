@@ -195,12 +195,20 @@ test('blocks Nicktrick Toolkit WebView and forged Referer (Sec-Fetch-Site: none)
         'accept-language': 'en-IN',
         'x-requested-with': 'com.nicktrick.toolkit'
     })), 'bypass-app-webview');
+    // Allowed by default so Telegram Custom Tabs / meta-refresh redirects don't 403
     assert.strictEqual(botSignalReason(mk({
         'user-agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/120 Mobile',
         'accept-language': 'en-IN',
         'sec-fetch-site': 'none',
         'referer': 'https://vplink.in/V3Uo'
-    }), { isNavigation: true }), 'forged-referer');
+    }), { isNavigation: true }), null);
+    // Blocked when strictFetchSite (STRICT_FETCH_SITE=1) is explicitly enabled
+    assert.strictEqual(botSignalReason(mk({
+        'user-agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/120 Mobile',
+        'accept-language': 'en-IN',
+        'sec-fetch-site': 'none',
+        'referer': 'https://vplink.in/V3Uo'
+    }), { isNavigation: true, strictFetchSite: true }), 'forged-referer');
     assert.strictEqual(botSignalReason(mk({
         'user-agent': 'Mozilla/5.0 (Linux; Android 14) Chrome/120 Mobile',
         'accept-language': 'en-IN',

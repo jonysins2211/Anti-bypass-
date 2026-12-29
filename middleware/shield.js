@@ -16,10 +16,18 @@ const step2Shield = async (req, res, next) => {
 
     const botReason = botSignalReason(req, {
         isNavigation: true,
-        blockWebView: process.env.BLOCK_WEBVIEW_APPS === '1'
+        blockWebView: process.env.BLOCK_WEBVIEW_APPS === '1',
+        strictFetchSite: process.env.STRICT_FETCH_SITE === '1'
     });
     if (botReason === 'bot-ua' || botReason === 'bad-fetch-dest' || botReason === 'bad-fetch-mode' ||
         botReason === 'bypass-app-webview' || botReason === 'webview-blocked' || botReason === 'forged-referer') {
+        console.warn('[shield] blocked final.html reason=%s dest=%s mode=%s sfs=%s hasRef=%s hasXrw=%s',
+            botReason,
+            req.get('sec-fetch-dest') || '',
+            req.get('sec-fetch-mode') || '',
+            req.get('sec-fetch-site') || '',
+            Boolean(referer),
+            Boolean(req.get('x-requested-with')));
         return res.status(403).send(themedError('403 Forbidden', 'Bypass tool or automated access blocked. Open the original link in a normal browser.'));
     }
 

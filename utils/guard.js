@@ -23,8 +23,8 @@ const MAX_FAILED_LINK_ATTEMPTS = 5;
 const BOT_UA_RE = /(bot|crawler|spider|headless|phantom|puppeteer|playwright|selenium|curl|wget|python-requests|python-urllib|httpx|aiohttp|axios|node-fetch|undici|go-http|java\/|okhttp|libwww|scrapy|httpclient|insomnia|postman|got\/|restsharp|bypass)/i;
 
 // Android WebView apps automatically send X-Requested-With: <package.name>.
-// Normal Chrome never sends it. Block known bypass/extractor/toolkit apps.
-const SUSPICIOUS_XRQ_RE = /(nicktrick|bypass|extractor|toolkit|userscript|httpcanary|packetcapture|charles|fiddler|proxyman|adguard|shortener)/i;
+// Normal Chrome never sends it. Block known bypass/extractor/toolkit/MITM apps.
+const SUSPICIOUS_XRQ_RE = /(nicktrick|bypass|extractor|toolkit|httpcanary|packetcapture|charles|fiddler|proxyman)/i;
 
 const PRIVATE_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?|.*\.(local|internal|localhost))$/i;
 
@@ -155,11 +155,15 @@ function botSignalReason(req, options = {}) {
         if (dest && dest !== 'document' && dest !== 'iframe') return 'bad-fetch-dest';
         const mode = String(getHeader('sec-fetch-mode') || '').toLowerCase();
         if (mode && mode !== 'navigate' && mode !== 'nested-navigate') return 'bad-fetch-mode';
-        // Typing/pasting an extracted URL into an address bar sends Sec-Fetch-Site: none
-        // even if a wrapper app injects a fake Referer header.
-        const sfs = String(getHeader('sec-fetch-site') || '').toLowerCase();
-        const referer = String(getHeader('referer') || '');
-        if (sfs === 'none' && referer) return 'forged-referer';
+        // Opt-in only (STRICT_FETCH_SITE=1): Android Chrome / Telegram Custom Tabs
+        // can legitimately send Sec-Fetch-Site: none with a Referer on meta-refresh
+        // or JS redirects from ad shorteners. The /go/:slug entry cookie handles this
+        // accurately without false positives.
+        if (options.strictFetchSite) {
+            const sfs = String(getHeader('sec-fetch-site') || '').toLowerCase();
+            const referer = String(getHeader('referer') || '');
+            if (sfs === 'none' && referer) return 'forged-referer';
+        }
     }
 
     if (options.requireSameOrigin) {

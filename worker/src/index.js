@@ -31,7 +31,7 @@ const MAX_FAILED_LINK_ATTEMPTS = 5;
 const MAX_EXPIRE_MINUTES = 24 * 60;
 
 const BOT_UA = /(bot|crawler|spider|headless|phantom|puppeteer|playwright|selenium|curl|wget|python-requests|python-urllib|httpx|aiohttp|axios|node-fetch|undici|go-http|java\/|okhttp|libwww|scrapy|httpclient|insomnia|postman|got\/|restsharp|bypass)/i;
-const SUSPICIOUS_XRQ_RE = /(nicktrick|bypass|extractor|toolkit|userscript|httpcanary|packetcapture|charles|fiddler|proxyman|adguard|shortener)/i;
+const SUSPICIOUS_XRQ_RE = /(nicktrick|bypass|extractor|toolkit|httpcanary|packetcapture|charles|fiddler|proxyman)/i;
 const PRIVATE_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?|.*\.(local|internal|localhost))$/i;
 
 function hex(bytes) {
@@ -192,9 +192,11 @@ export function botVerdict(request, env = {}, options = {}) {
     if (dest && dest !== 'document' && dest !== 'iframe') return 'bad-fetch-dest';
     const mode = (request.headers.get('sec-fetch-mode') || '').toLowerCase();
     if (mode && mode !== 'navigate' && mode !== 'nested-navigate') return 'bad-fetch-mode';
-    const sfs = (request.headers.get('sec-fetch-site') || '').toLowerCase();
-    const referer = request.headers.get('referer') || '';
-    if (sfs === 'none' && referer) return 'forged-referer';
+    if (env.STRICT_FETCH_SITE === '1' || options.strictFetchSite) {
+      const sfs = (request.headers.get('sec-fetch-site') || '').toLowerCase();
+      const referer = request.headers.get('referer') || '';
+      if (sfs === 'none' && referer) return 'forged-referer';
+    }
   }
   if (options.requireSameOrigin) {
     const sfs = (request.headers.get('sec-fetch-site') || '').toLowerCase();
