@@ -1,4 +1,4 @@
-const { themedError } = require('../utils/renderer');
+const { themedError, themedForbidden } = require('../utils/renderer');
 const { botSignalReason, isAllowedReferer, parseAllowedDomains } = require('../utils/guard');
 
 // Final-page shield for direct shortened links.
@@ -29,13 +29,28 @@ const step2Shield = async (req, res, next) => {
             req.get('sec-fetch-site') || '',
             Boolean(referer),
             xrw);
-        return res.status(403).send(themedError('403 Forbidden',
-            `Bypass tool or automated access blocked. Open the original link in a normal browser. (code: ${botReason})`));
+        return res.status(403).send(themedForbidden(
+            '403 Forbidden',
+            'Bypass tool or automated access is blocked. Please open the original link in a normal browser.',
+            {
+                badge: 'Security Shield • 403',
+                hint: 'Tip: Use Chrome or your default mobile browser without link-extractor or bypass apps.',
+                icon: 'shield'
+            }
+        ));
     }
 
     const allowedDomains = parseAllowedDomains(process.env.ALLOWED_SHORTENER_DOMAINS);
     if (!referer || !isAllowedReferer(referer, allowedDomains, host)) {
-        return res.status(403).send(themedError('403 Forbidden', 'Direct access not allowed. You must complete the shortener.'));
+        return res.status(403).send(themedForbidden(
+            '403 Forbidden',
+            'Direct access is not allowed. Please complete the shortener link to continue.',
+            {
+                badge: 'Verification Required • 403',
+                hint: 'Open the original link first, finish the shortener steps, and you will be redirected back automatically.',
+                icon: 'lock'
+            }
+        ));
     }
 
     if (!linkId) {

@@ -69,3 +69,22 @@ test('root drag completion redirects only to Movie Loverzz channel', () => {
     assert.ok(!core.includes('Blaze_Updatez'));
     assert.ok(!core.includes('Bharath_boy'));
 });
+
+test('both 403 pages use modern shield UI and hide technical reason code', async () => {
+    const direct = mockReqRes({ referer: '', id: 'abc123' });
+    await step2Shield(direct.req, direct.res, () => {});
+    assert.strictEqual(direct.res.statusCode, 403);
+    assert.match(direct.res.body, /Verification Required/);
+    assert.match(direct.res.body, /<svg[^>]*shield-icon/);
+    assert.ok(!direct.res.body.includes('(code:'));
+
+    const toolkit = mockReqRes({ referer: 'https://vplink.in/xyz', id: 'abc123' });
+    const origGet = toolkit.req.get;
+    toolkit.req.get = (name) => (String(name).toLowerCase() === 'x-requested-with' ? 'com.nicktrick.toolkit' : origGet(name));
+    await step2Shield(toolkit.req, toolkit.res, () => {});
+    assert.strictEqual(toolkit.res.statusCode, 403);
+    assert.match(toolkit.res.body, /Security Shield/);
+    assert.match(toolkit.res.body, /<svg[^>]*shield-icon/);
+    assert.ok(!toolkit.res.body.includes('bypass-app-webview'));
+    assert.ok(!toolkit.res.body.includes('(code:'));
+});
