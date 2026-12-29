@@ -187,16 +187,14 @@ export function botVerdict(request, env = {}, options = {}) {
     if (env.BLOCK_WEBVIEW_APPS === '1' && !/telegram/i.test(xrw)) return 'webview-blocked';
   }
 
-  if (options.isNavigation) {
+  if (options.isNavigation && (env.STRICT_FETCH_SITE === '1' || options.strictFetchSite)) {
     const dest = (request.headers.get('sec-fetch-dest') || '').toLowerCase();
     if (dest && dest !== 'document' && dest !== 'iframe') return 'bad-fetch-dest';
     const mode = (request.headers.get('sec-fetch-mode') || '').toLowerCase();
     if (mode && mode !== 'navigate' && mode !== 'nested-navigate') return 'bad-fetch-mode';
-    if (env.STRICT_FETCH_SITE === '1' || options.strictFetchSite) {
-      const sfs = (request.headers.get('sec-fetch-site') || '').toLowerCase();
-      const referer = request.headers.get('referer') || '';
-      if (sfs === 'none' && referer) return 'forged-referer';
-    }
+    const sfs = (request.headers.get('sec-fetch-site') || '').toLowerCase();
+    const referer = request.headers.get('referer') || '';
+    if (sfs === 'none' && referer) return 'forged-referer';
   }
   if (options.requireSameOrigin) {
     const sfs = (request.headers.get('sec-fetch-site') || '').toLowerCase();

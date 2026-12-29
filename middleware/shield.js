@@ -21,14 +21,16 @@ const step2Shield = async (req, res, next) => {
     });
     if (botReason === 'bot-ua' || botReason === 'bad-fetch-dest' || botReason === 'bad-fetch-mode' ||
         botReason === 'bypass-app-webview' || botReason === 'webview-blocked' || botReason === 'forged-referer') {
-        console.warn('[shield] blocked final.html reason=%s dest=%s mode=%s sfs=%s hasRef=%s hasXrw=%s',
+        const xrw = String(req.get('x-requested-with') || '').slice(0, 60);
+        console.warn('[shield] blocked final.html reason=%s dest=%s mode=%s sfs=%s hasRef=%s xrw=%s',
             botReason,
             req.get('sec-fetch-dest') || '',
             req.get('sec-fetch-mode') || '',
             req.get('sec-fetch-site') || '',
             Boolean(referer),
-            Boolean(req.get('x-requested-with')));
-        return res.status(403).send(themedError('403 Forbidden', 'Bypass tool or automated access blocked. Open the original link in a normal browser.'));
+            xrw);
+        return res.status(403).send(themedError('403 Forbidden',
+            `Bypass tool or automated access blocked. Open the original link in a normal browser. (code: ${botReason})`));
     }
 
     const allowedDomains = parseAllowedDomains(process.env.ALLOWED_SHORTENER_DOMAINS);

@@ -102,7 +102,8 @@ test('botSignalReason blocks automation UAs, bad fetch metadata, and cross-site 
     const mk = (headers) => ({ get: (k) => headers[k.toLowerCase()] || '' });
     assert.strictEqual(botSignalReason(mk({ 'user-agent': 'python-requests/2.31', 'accept-language': 'en' })), 'bot-ua');
     assert.strictEqual(botSignalReason(mk({ 'user-agent': 'Mozilla/5.0 Chrome/120' })), 'no-lang');
-    assert.strictEqual(botSignalReason(mk({ 'user-agent': 'Mozilla/5.0 Chrome/120', 'accept-language': 'en', 'sec-fetch-dest': 'empty' }), { isNavigation: true }), 'bad-fetch-dest');
+    assert.strictEqual(botSignalReason(mk({ 'user-agent': 'Mozilla/5.0 Chrome/120', 'accept-language': 'en', 'sec-fetch-dest': 'empty' }), { isNavigation: true }), null);
+    assert.strictEqual(botSignalReason(mk({ 'user-agent': 'Mozilla/5.0 Chrome/120', 'accept-language': 'en', 'sec-fetch-dest': 'empty' }), { isNavigation: true, strictFetchSite: true }), 'bad-fetch-dest');
     assert.strictEqual(botSignalReason(mk({ 'user-agent': 'Mozilla/5.0 Chrome/120', 'accept-language': 'en', 'sec-fetch-site': 'cross-site' }), { requireSameOrigin: true }), 'cross-site-post');
     assert.strictEqual(botSignalReason(mk({ 'user-agent': 'Mozilla/5.0 Chrome/120', 'accept-language': 'en', 'origin': 'https://evil.com', 'host': 'app.vercel.app' }), { requireSameOrigin: true }), 'origin-mismatch');
     assert.strictEqual(botSignalReason(mk({ 'user-agent': 'Mozilla/5.0 Chrome/120', 'accept-language': 'en', 'sec-fetch-site': 'same-origin', 'origin': 'https://app.vercel.app', 'host': 'app.vercel.app' }), { requireSameOrigin: true }), null);

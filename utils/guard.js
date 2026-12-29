@@ -150,20 +150,18 @@ function botSignalReason(req, options = {}) {
         if (options.blockWebView && !/telegram/i.test(xrw)) return 'webview-blocked';
     }
 
-    if (options.isNavigation) {
+    if (options.isNavigation && options.strictFetchSite) {
+        // Opt-in only (STRICT_FETCH_SITE=1): Android Chrome / Telegram Custom Tabs
+        // and some ad-shortener redirects (JS / meta-refresh / intent hops) can emit
+        // non-standard Sec-Fetch-* values. The signed /go/:slug entry cookie + page
+        // session + PoW + Turnstile protect /final.html without false positives.
         const dest = String(getHeader('sec-fetch-dest') || '').toLowerCase();
         if (dest && dest !== 'document' && dest !== 'iframe') return 'bad-fetch-dest';
         const mode = String(getHeader('sec-fetch-mode') || '').toLowerCase();
         if (mode && mode !== 'navigate' && mode !== 'nested-navigate') return 'bad-fetch-mode';
-        // Opt-in only (STRICT_FETCH_SITE=1): Android Chrome / Telegram Custom Tabs
-        // can legitimately send Sec-Fetch-Site: none with a Referer on meta-refresh
-        // or JS redirects from ad shorteners. The /go/:slug entry cookie handles this
-        // accurately without false positives.
-        if (options.strictFetchSite) {
-            const sfs = String(getHeader('sec-fetch-site') || '').toLowerCase();
-            const referer = String(getHeader('referer') || '');
-            if (sfs === 'none' && referer) return 'forged-referer';
-        }
+        const sfs = String(getHeader('sec-fetch-site') || '').toLowerCase();
+        const referer = String(getHeader('referer') || '');
+        if (sfs === 'none' && referer) return 'forged-referer';
     }
 
     if (options.requireSameOrigin) {
