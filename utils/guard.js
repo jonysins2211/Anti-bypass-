@@ -14,10 +14,10 @@ const { linkSecret } = require('./linksign');
 const PAGE_SESSION_COOKIE = 'ab_ps';
 const ENTRY_COOKIE = 'ab_entry';
 const PAGE_SESSION_TTL_MS = 5 * 60 * 1000;
-const DEFAULT_MIN_DWELL_MS = 3000;
-const DEFAULT_ENTRY_TTL_SEC = 240; // 4 min: defeats slow bypass bots (e.g. 420s)
-const DEFAULT_MIN_ENTRY_SEC = 8;   // defeats instant API / cached shortener bypasses
-const DEFAULT_POW_DIFFICULTY = 16; // leading zero bits (~65k SHA-256 hashes, ~150-300ms in browser)
+const DEFAULT_MIN_DWELL_MS = 1500;
+const DEFAULT_ENTRY_TTL_SEC = 360; // 6 min: forgiving for multi-page ads, still kills 420s bypass bots
+const DEFAULT_MIN_ENTRY_SEC = 5;   // defeats instant API / cached shortener bypasses
+const DEFAULT_POW_DIFFICULTY = 14; // leading zero bits (~16k SHA-256 hashes, fast on budget Android phones)
 const MAX_FAILED_LINK_ATTEMPTS = 5;
 
 const BOT_UA_RE = /(bot|crawler|spider|headless|phantom|puppeteer|playwright|selenium|curl|wget|python-requests|python-urllib|httpx|aiohttp|axios|node-fetch|undici|go-http|java\/|okhttp|libwww|scrapy|httpclient|insomnia|postman|got\/|restsharp|bypass)/i;
@@ -141,7 +141,7 @@ function botSignalReason(req, options = {}) {
 
     const ua = String(getHeader('user-agent') || '');
     if (!ua || BOT_UA_RE.test(ua)) return 'bot-ua';
-    if (!getHeader('accept-language')) return 'no-lang';
+    if (!options.allowNoLang && !getHeader('accept-language')) return 'no-lang';
 
     // Android WebView apps expose their package name in X-Requested-With.
     const xrw = String(getHeader('x-requested-with') || '');
@@ -231,7 +231,7 @@ function createPageSession({ sid, ip, userAgent, now = Date.now(), ttlMs = PAGE_
     return { token, jti, powSalt, powDiff: diff, iat: now, exp: payload.exp };
 }
 
-function verifyPageSession({ cookieToken, bodyToken, sid, ip, userAgent, now = Date.now(), minDwellMs }, env = process.env) {
+function verifyPageSession({ cookieToken, bodyToken, sid, ip, userAgent, now = Date.now(), minDwellMs, strictIp = true }, env = process.env) {
     if (!cookieToken || !bodyToken || typeof cookieToken !== 'string' || typeof bodyToken !== 'string') {
         return { ok: false, error: 'missing_page_session' };
     }
@@ -261,9 +261,11 @@ function verifyPageSession({ cookieToken, bodyToken, sid, ip, userAgent, now = D
     if (!Number.isFinite(payload.exp) || now > payload.exp) {
         return { ok: false, error: 'page_session_expired' };
     }
-    const expectedIpHash = hashBinding(normalizeIp(ip), 'ip', env);
-    if (!timingSafeEqualStr(payload.iph || '', expectedIpHash)) {
-        return { ok: false, error: 'page_session_ip_mismatch' };
+    if (strictIp) {
+        const expectedIpHash = hashBinding(normalizeIp(ip), 'ip', env);
+        if (!timingSafeEqualStr(payload.iph || '', expectedIpHash)) {
+            return { ok: false, error: 'page_session_ip_mismatch' };
+        }
     }
     const expectedUaHash = hashBinding(userAgent, 'ua', env);
     if (!timingSafeEqualStr(payload.uah || '', expectedUaHash)) {
@@ -304,13 +306,14 @@ function solvePow({ sid, jti, powSalt, powDiff }, maxIter = 5000000) {
 
 // Evaluate lightweight browser telemetry envelope sent from final.html.
 // Never relies on this alone — acts as an extra signal against headless automation.
-function validateClientTelemetry(telemetry) {
+function validateClientTelemetry(telemetry, options = {}) {
+    const strictTrustedClick = options.strictTrustedClick !== false;
     if (!telemetry || typeof telemetry !== 'object') {
         return { ok: false, reason: 'missing_telemetry' };
     }
     if (telemetry.wd === true) return { ok: false, reason: 'webdriver' };
     if (telemetry.hl === true) return { ok: false, reason: 'headless_flag' };
-    if (telemetry.tr === false) return { ok: false, reason: 'untrusted_click' };
+    if (strictTrustedClick && telemetry.tr === false) return { ok: false, reason: 'untrusted_click' };
     const screenW = Number(telemetry.sw);
     const screenH = Number(telemetry.sh);
     if (Number.isFinite(screenW) && Number.isFinite(screenH) && (screenW === 0 || screenH === 0)) {

@@ -94,3 +94,23 @@ test('both 403 pages use modern shield UI and hide technical reason code', async
     assert.ok(imgIdx !== -1 && imgIdx < shieldIdx);
     assert.ok(direct.res.body.indexOf('/forbidden-banner.jpg') < direct.res.body.indexOf('class="shield-icon"'));
 });
+
+test('missing referer passes when visitor has a valid ab_entry cookie for same sid and browser UA', async () => {
+    const { ENTRY_COOKIE, createEntryCookie } = require('../utils/guard');
+    const ua = 'Mozilla/5.0 (Linux; Android 14) Chrome/120 Mobile';
+    const entry = createEntryCookie({ sid: 'abc123', slug: 'slug1234', ip: '1.2.3.4', userAgent: ua });
+    const { req, res } = mockReqRes({ referer: '', id: 'abc123', userAgent: ua });
+    req.headers = { cookie: `${ENTRY_COOKIE}=${encodeURIComponent(entry.token)}` };
+    let nextCalled = false;
+    await step2Shield(req, res, () => { nextCalled = true; });
+    assert.strictEqual(nextCalled, true);
+    assert.strictEqual(res.statusCode, null);
+
+    // Wrong sid cookie still blocked
+    const wrong = mockReqRes({ referer: '', id: 'other999', userAgent: ua });
+    wrong.headers = { cookie: `${ENTRY_COOKIE}=${encodeURIComponent(entry.token)}` };
+    let wrongNext = false;
+    await step2Shield(wrong.req, wrong.res, () => { wrongNext = true; });
+    assert.strictEqual(wrongNext, false);
+    assert.strictEqual(wrong.res.statusCode, 403);
+});

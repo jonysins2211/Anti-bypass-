@@ -249,7 +249,7 @@ router.get('/final.html', step2Shield, async (req, res) => {
                 const hint = entryCheck.error === 'entry_too_fast'
                     ? 'Wait for the shortener timer to finish completely before returning.'
                     : entryCheck.error === 'entry_expired'
-                        ? 'Reopen the original /go/ link and finish the shortener within 4 minutes.'
+                        ? 'Reopen the original /go/ link and finish the shortener within 6 minutes.'
                         : 'Tip: Open the original /go/ link and complete the shortener in this same browser without switching apps.';
                 return res.status(403).send(themedForbidden('403 Bypass Blocked', msg, {
                     badge: 'Security Shield • 403',
@@ -386,8 +386,12 @@ router.post('/api/basketball/validate', async (req, res) => {
 
 router.post('/api/step2/validate', async (req, res) => {
     try {
-        const botReason = botSignalReason(req, { requireSameOrigin: true });
+        const botReason = botSignalReason(req, { requireSameOrigin: true, allowNoLang: true });
         if (botReason) {
+            console.warn('[step2] blocked reason=%s sfs=%s hasOrigin=%s',
+                botReason,
+                req.get('sec-fetch-site') || '',
+                Boolean(req.get('origin')));
             return res.status(403).json({ error: 'Automated or cross-origin access denied.' });
         }
 
@@ -420,19 +424,24 @@ router.post('/api/step2/validate', async (req, res) => {
         }
 
         // Proof of actual /final.html page load: signed HttpOnly cookie + matching
-        // body token + IP/UA/sid binding + minimum dwell time on the page.
+        // body token + UA/sid binding + minimum dwell time on the page (IP check opt-in via STRICT_PAGE_IP=1).
         const cookies = parseCookies(req.headers.cookie || '');
         const ps = verifyPageSession({
             cookieToken: cookies[PAGE_SESSION_COOKIE],
             bodyToken: pageToken,
             sid: linkId,
             ip: req.ip,
-            userAgent: req.get('User-Agent') || ''
+            userAgent: req.get('User-Agent') || '',
+            strictIp: process.env.STRICT_PAGE_IP === '1'
         });
         if (!ps.ok) {
             if (ps.error === 'too_fast') {
-                return res.status(425).json({ error: 'Please wait', wait: ps.wait || 3 });
+                return res.status(425).json({ error: 'Please wait', wait: ps.wait || 2 });
             }
+            console.warn('[step2] page session failed reason=%s hasCookie=%s sid=%s',
+                ps.error,
+                Boolean(cookies[PAGE_SESSION_COOKIE]),
+                String(linkId || '').slice(0, 8));
             return res.status(403).json({ error: 'Session verification failed. Reload the page and try again.' });
         }
 
@@ -462,12 +471,16 @@ router.post('/api/step2/validate', async (req, res) => {
 
         // Client-side SHA-256 Proof-of-Work micro-challenge verification.
         if (!verifyPow({ sid: linkId, jti: ps.jti, powSalt: ps.powSalt, powDiff: ps.powDiff, powNonce })) {
+            console.warn('[step2] pow failed sid=%s', String(linkId || '').slice(0, 8));
             return res.status(403).json({ error: 'Browser challenge failed. Reload and try again.' });
         }
 
         // Lightweight browser automation telemetry check.
-        const telCheck = validateClientTelemetry(telemetry);
+        const telCheck = validateClientTelemetry(telemetry, {
+            strictTrustedClick: process.env.STRICT_TRUSTED_CLICK === '1'
+        });
         if (!telCheck.ok) {
+            console.warn('[step2] telemetry failed reason=%s sid=%s', telCheck.reason, String(linkId || '').slice(0, 8));
             return res.status(403).json({ error: 'Automated browser detected.' });
         }
 
@@ -546,7 +559,7 @@ const genLimiter = rateLimit({
 
 const step2Limiter = rateLimit({
     windowMs: 5 * 60 * 1000,
-    max: 25,
+    max: 40,
     standardHeaders: true,
     legacyHeaders: true,
     statusCode: 429,

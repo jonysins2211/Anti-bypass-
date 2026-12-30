@@ -23,10 +23,10 @@ const enc = new TextEncoder();
 const PAGE_SESSION_COOKIE = 'ab_ps';
 const ENTRY_COOKIE = 'ab_entry';
 const PAGE_SESSION_TTL_MS = 5 * 60 * 1000;
-const DEFAULT_MIN_DWELL_MS = 3000;
-const DEFAULT_ENTRY_TTL_SEC = 240; // 4 min: defeats slow bypass bots (e.g. 420s)
-const DEFAULT_MIN_ENTRY_SEC = 8;   // defeats instant API / cached bypasses
-const DEFAULT_POW_DIFFICULTY = 16;
+const DEFAULT_MIN_DWELL_MS = 1500;
+const DEFAULT_ENTRY_TTL_SEC = 360; // 6 min: forgiving for multi-page ads, still kills 420s bypass bots
+const DEFAULT_MIN_ENTRY_SEC = 5;   // defeats instant API / cached bypasses
+const DEFAULT_POW_DIFFICULTY = 14;
 const MAX_FAILED_LINK_ATTEMPTS = 5;
 const MAX_EXPIRE_MINUTES = 24 * 60;
 
@@ -180,7 +180,7 @@ export function botVerdict(request, env = {}, options = {}) {
   const blockedAsns = parseList(env.BLOCKED_ASNS);
   if (blockedAsns.length > 0 && cf.asn && blockedAsns.includes(String(cf.asn))) return 'blocked-asn';
   if (!ua || BOT_UA.test(ua)) return 'bot-ua';
-  if (!request.headers.get('accept-language')) return 'no-lang';
+  if (!options.allowNoLang && !request.headers.get('accept-language')) return 'no-lang';
   const xrw = request.headers.get('x-requested-with') || '';
   if (xrw) {
     if (SUSPICIOUS_XRQ_RE.test(xrw)) return 'bypass-app-webview';
@@ -271,7 +271,7 @@ export async function createPageSession(env, { sid, ip, userAgent, now = Date.no
   const sig = await hmac(secretOf(env), `ps:${encoded}`);
   return { token: `${encoded}.${sig}`, jti, powSalt, powDiff: diff, iat: now, exp: payload.exp };
 }
-export async function verifyPageSession(env, { cookieToken, bodyToken, sid, ip, userAgent, now = Date.now(), minDwellMs }) {
+export async function verifyPageSession(env, { cookieToken, bodyToken, sid, ip, userAgent, now = Date.now(), minDwellMs, strictIp = true }) {
   if (!cookieToken || !bodyToken || !timingSafeEqual(cookieToken, bodyToken)) {
     return { ok: false, error: 'page_session_mismatch' };
   }
@@ -286,7 +286,7 @@ export async function verifyPageSession(env, { cookieToken, bodyToken, sid, ip, 
   try { payload = JSON.parse(base64UrlDecode(encoded)); } catch { return { ok: false, error: 'invalid_page_session_payload' }; }
   if (!payload || payload.v !== 1 || !payload.jti || payload.sid !== sid) return { ok: false, error: 'page_session_sid_mismatch' };
   if (!Number.isFinite(payload.exp) || now > payload.exp) return { ok: false, error: 'page_session_expired' };
-  if (!timingSafeEqual(payload.iph || '', await bindHash(env, normalizeIp(ip), 'ip'))) return { ok: false, error: 'page_session_ip_mismatch' };
+  if (strictIp && !timingSafeEqual(payload.iph || '', await bindHash(env, normalizeIp(ip), 'ip'))) return { ok: false, error: 'page_session_ip_mismatch' };
   if (!timingSafeEqual(payload.uah || '', await bindHash(env, userAgent, 'ua'))) return { ok: false, error: 'page_session_ua_mismatch' };
   const requiredDwell = Number.isFinite(minDwellMs) ? minDwellMs : getMinDwellMs(env);
   const dwell = now - (payload.iat || 0);
@@ -299,9 +299,10 @@ export async function verifyPow({ sid, jti, powSalt, powDiff, powNonce }) {
   const digest = await sha256Hex(`${sid}:${jti}:${powSalt}:${powNonce}`);
   return hasLeadingZeroBits(digest, powDiff);
 }
-function validateTelemetry(tel) {
+function validateTelemetry(tel, { strictTrustedClick = true } = {}) {
   if (!tel || typeof tel !== 'object') return false;
-  if (tel.wd === true || tel.hl === true || tel.tr === false) return false;
+  if (tel.wd === true || tel.hl === true) return false;
+  if (strictTrustedClick && tel.tr === false) return false;
   if (Number.isFinite(Number(tel.sw)) && Number.isFinite(Number(tel.sh)) && (Number(tel.sw) === 0 || Number(tel.sh) === 0)) return false;
   return true;
 }
@@ -585,19 +586,23 @@ export default {
         if (botVerdict(request, env, { isNavigation: true })) return htmlPage('<h2>403 Forbidden</h2><p>Bypass tool or automated access blocked.</p>', 403);
         // Check signature first so unsigned probes always get plain 404 without leaking existence or touching DB.
         if (!(await verifySigned(env, url.searchParams))) return htmlPage('<h2>404 Not Found</h2><p>This link does not exist.</p>', 404);
-        if (env.REQUIRE_REFERER !== '0' && !isAllowedReferer(request.headers.get('referer') || '', env, url.host)) {
-          return htmlPage('<h2>403 Forbidden</h2><p>Direct access not allowed. Complete the shortener first.</p>', 403);
+        const sid = url.searchParams.get('sid') || url.searchParams.get('id');
+        const ua = request.headers.get('user-agent') || '';
+        const cookies = parseCookies(request.headers.get('cookie') || '');
+        const refererOk = env.REQUIRE_REFERER === '0' || isAllowedReferer(request.headers.get('referer') || '', env, url.host);
+        if (!refererOk) {
+          const entryFallback = await verifyEntryCookie(env, { token: cookies[ENTRY_COOKIE], sid, ip, userAgent: ua, strictIp: env.STRICT_ENTRY_IP === '1', minEntrySec: 0 });
+          if (!entryFallback.ok) {
+            return htmlPage('<h2>403 Forbidden</h2><p>Direct access not allowed. Complete the shortener first.</p>', 403);
+          }
         }
         await ensureSchema(env);
-        if (!(await checkRateLimit(env, `final:${ip}`, 30, 5 * 60 * 1000))) {
+        if (!(await checkRateLimit(env, `final:${ip}`, 50, 5 * 60 * 1000))) {
           return htmlPage('<h2>429 Too Many Requests</h2><p>Please wait a moment and try again.</p>', 429);
         }
-        const sid = url.searchParams.get('sid') || url.searchParams.get('id');
         const row = await getLink(env, sid);
         if (linkState(row) !== 'ok') return htmlPage('<h2>410 Link Expired</h2><p>This verify link has expired or was already used. Please get a new link from the bot.</p>', 410);
-        const ua = request.headers.get('user-agent') || '';
         if (row.entry_required || env.REQUIRE_ENTRY_COOKIE === '1') {
-          const cookies = parseCookies(request.headers.get('cookie') || '');
           const ec = await verifyEntryCookie(env, { token: cookies[ENTRY_COOKIE], sid, ip, userAgent: ua, strictIp: env.STRICT_ENTRY_IP === '1' });
           if (!ec.ok) {
             const msg = ec.error === 'entry_too_fast'
@@ -712,11 +717,11 @@ export default {
       }
 
       if (path === '/api/step2/validate' && request.method === 'POST') {
-        if (botVerdict(request, env, { requireSameOrigin: true, host: url.host })) return json({ error: 'Forbidden' }, 403);
+        if (botVerdict(request, env, { requireSameOrigin: true, allowNoLang: true, host: url.host })) return json({ error: 'Forbidden' }, 403);
         const ct = (request.headers.get('content-type') || '').toLowerCase();
         if (!ct.includes('application/json')) return json({ error: 'Unsupported content type' }, 415);
         await ensureSchema(env);
-        if (!(await checkRateLimit(env, `val:${ip}`, 25, 5 * 60 * 1000))) return json({ error: 'Too many verification attempts. Please wait.' }, 429);
+        if (!(await checkRateLimit(env, `val:${ip}`, 40, 5 * 60 * 1000))) return json({ error: 'Too many verification attempts. Please wait.' }, 429);
         if (!env.TURNSTILE_SECRET_KEY) return json({ error: 'Verification is not configured' }, 500);
 
         const body = await request.json().catch(() => ({}));
@@ -736,10 +741,11 @@ export default {
           bodyToken: body.pageToken,
           sid,
           ip,
-          userAgent: request.headers.get('user-agent') || ''
+          userAgent: request.headers.get('user-agent') || '',
+          strictIp: env.STRICT_PAGE_IP === '1'
         });
         if (!ps.ok) {
-          if (ps.error === 'too_fast') return json({ error: 'Please wait', wait: ps.wait || 3 }, 425);
+          if (ps.error === 'too_fast') return json({ error: 'Please wait', wait: ps.wait || 2 }, 425);
           return json({ error: 'Session verification failed. Reload the page and try again.' }, 403);
         }
         if (row.entry_required || env.REQUIRE_ENTRY_COOKIE === '1') {
@@ -761,7 +767,7 @@ export default {
         if (!(await verifyPow({ sid, jti: ps.jti, powSalt: ps.powSalt, powDiff: ps.powDiff, powNonce: body.powNonce }))) {
           return json({ error: 'Browser challenge failed. Reload and try again.' }, 403);
         }
-        if (!validateTelemetry(body.telemetry)) {
+        if (!validateTelemetry(body.telemetry, { strictTrustedClick: env.STRICT_TRUSTED_CLICK === '1' })) {
           return json({ error: 'Automated browser detected.' }, 403);
         }
 
